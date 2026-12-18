@@ -339,6 +339,75 @@ class ProbeInputPreservationTests(unittest.TestCase):
                 self.assertEqual(source.read_bytes(), original)
 
 
+class OutputProbeRoleTests(unittest.TestCase):
+    """proxy.py read its own output back with probe(output), as an input: the output then counted
+    as a second picture and sound source, and emit() leaves the dropped-track, HDR10 and bit-depth
+    reports out when a run has two (found porting proxy to Rust). A file a tool wrote is probed
+    with role="output"."""
+
+    def test_no_tool_probes_a_file_it_wrote_as_an_input(self):
+        import ast
+        written = {"output", "out", "dst", "final", "result_path"}
+        found = []
+        for path in sorted(SCRIPTS.glob("*.py")):
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if not (isinstance(node, ast.Call) and getattr(node.func, "id", None) == "probe" and node.args):
+                    continue
+                arg = node.args[0]
+                name = arg.id if isinstance(arg, ast.Name) else arg.attr if isinstance(arg, ast.Attribute) else None
+                if name in written and not any(k.arg == "role" for k in node.keywords):
+                    found.append(f"{path.name}:{node.lineno} probe({ast.unparse(arg)})")
+        self.assertEqual(found, [])
+
+    def test_proxy_says_a_second_audio_track_it_leaves_out(self):
+        require_ffmpeg_or_skip("ffmpeg", "ffprobe")
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "two.mp4"
+            subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=1",
+                            "-f", "lavfi", "-i", "sine=d=1", "-f", "lavfi", "-i", "sine=f=880:d=1", "-map", "0", "-map", "1",
+                            "-map", "2", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac",
+                            "-shortest", str(src)], check=True)
+            doc = json.loads(tool("proxy", src, "-o", Path(tmp) / "p.mp4", "--json").stdout)
+            self.assertEqual(doc["status"], "completed")
+            codes = [w["code"] for w in (doc.get("diagnostics") or {}).get("warnings", [])]
+            self.assertIn("audio_tracks_dropped", codes)
+class ProbeReadOnceTests(unittest.TestCase):
+    """fit.py read its input 9 times in one run (once per crop sample, through seek_args()): a
+    file that has not changed is now read by ffprobe once per process, and read again as soon
+    as it is rewritten (a new inode, size or modification time)."""
+
+    @classmethod
+    def setUpClass(cls):
+        require_ffmpeg_or_skip("ffmpeg", "ffprobe")
+
+    def test_an_unchanged_file_is_read_once_and_a_rewritten_one_again(self):
+        sys.path.insert(0, str(SCRIPTS))
+        import _common.probe
+        probe_mod = sys.modules["_common.probe"]
+        with tempfile.TemporaryDirectory() as tmp:
+            clip = Path(tmp) / "a.mp4"
+            make = lambda seconds: subprocess.run(  # noqa: E731
+                ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=s=160x120:d={seconds}", "-pix_fmt", "yuv420p", str(clip)],
+                check=True)
+            make(1)
+            reads = []
+            real = probe_mod.run
+
+            def counting(cmd, *a, **kw):
+                if "-show_chapters" in cmd:
+                    reads.append(cmd[-1])
+                return real(cmd, *a, **kw)
+            with unittest.mock.patch.object(probe_mod, "run", counting):
+                first = probe_mod.probe(str(clip), required=False)
+                again = probe_mod.probe(str(clip), required=False)
+                self.assertEqual(len(reads), 1, reads)
+                self.assertEqual(first, again)
+                make(2)  # the same name, another file
+                changed = probe_mod.probe(str(clip), required=False)
+                self.assertEqual(len(reads), 2, reads)
+                self.assertAlmostEqual(changed["duration"], 2.0, places=1)
+
+
 class ContractTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -4594,27 +4663,21 @@ sys.exit(fit.main())
         self.assertIn("--no-overlay", (ROOT / ".github" / "scripts" / "revert_proof.py").read_text(encoding="utf-8"))
         self.assertNotIn("revert_proof", (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
 
-    def test_shipped_code_does_not_grow(self):
-        """.github/code-budget.json: the shipped code has a ceiling. A fix that adds a refusal, a
-        reason and a result field is the code the next fix repairs (the file records the numbers
-        that led here), so a change that adds lines removes as many, and the ceiling is lowered
-        when code goes. Counted: non-blank, non-comment lines of scripts/ and mcp/ Python."""
+    def test_code_budget_keeps_the_fix_limits_and_reports_the_size(self):
+        """.github/code-budget.json holds the fix-size limit and the error budget the freeze follows
+        (#632). The shipped-code ceiling it also held was retired on 2026-12-18: raised 77 times in a
+        month, it did not bound growth. The count is reported in the CI job summary instead
+        (.github/scripts/code_size.py), with the same rule: non-blank, non-comment lines."""
         budget = json.loads((ROOT / ".github" / "code-budget.json").read_text(encoding="utf-8"))
-        # the same file holds the fix-size limit and the error budget the freeze follows (#632)
         self.assertIsInstance(budget["feature_freeze"], bool)
         self.assertGreater(budget["fix_max_net_lines"], 0)
         self.assertEqual(set(budget["budget"]) - {"rule", "measured_by"}, {"fix_of_fix_share_max", "median_net_lines_per_fix_max"})
-        lines = 0
-        for base in ("scripts", "mcp"):
-            for path in sorted((ROOT / base).rglob("*.py")):
-                lines += sum(1 for line in path.read_text(encoding="utf-8").splitlines()
-                             if line.strip() and not line.strip().startswith("#"))
-        self.assertLessEqual(
-            lines, budget["max_lines"],
-            f"shipped code is {lines} lines, {lines - budget['max_lines']} over the ceiling in "
-            ".github/code-budget.json: remove as much as this change adds (a refusal in place of a "
-            "new behaviour, a shared helper in place of a copy), or raise the ceiling with the reason "
-            "in the PR body")
+        self.assertNotIn("max_lines", budget, "the ceiling is reported, not enforced: no test reads it")
+        out = subprocess.run([sys.executable, str(ROOT / ".github" / "scripts" / "code_size.py")],
+                             capture_output=True, text=True, check=True).stdout
+        self.assertGreater(int(out), 0)
+        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn("code_size.py --base", ci)
 
     def test_ci_parts_cover_every_test_module_exactly_once(self):
         """CI runs `run_parallel.py --part I/3` on three machines and each passes on its own exit
