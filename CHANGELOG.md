@@ -6,6 +6,75 @@
 
 (nothing yet)
 
+## 4.40.43
+
+_Automated release: version and notes generated from pull requests merged since 4.40.42._
+
+### Fixed
+
+- A refusal under `--json` names an option once, as typed: `straighten.py --degrees nan` said `--degrees/--degrees`.
+- Range checks the shared step already made, which no caller could reach, are gone from 17 tools, and `stabilize.py --shakiness`/`--smoothing` and `audio.py --duck-threshold`/`--duck-attack`/`--duck-release` state their range in the help, so an out-of-range value of each is refused by that one step with one message.
+- A dry run's `would write` line no longer prints the unmeasured `0.000s, 0x0, None` of a file it did not write (22 tools).
+- `export.py --crf` out of range no longer names the x264/x265 scale for a ProRes, DNxHR or VP9 preset.
+- JSON files the tools write (`multicam.py`/`render.py --write-project`, a PNG sequence's `manifest.json`, `doctor --json`) keep a non-ASCII name as typed, as the result document does, instead of `\u` escapes.
+- Planned commands no longer write a value of `-0` (`color.py --correct`, `sync.py --replace-audio`, `audio.py --duck-amount 0`), and `loudness.py` no longer prints an `--end` not given as `None s`.
+- fix: messages and numbers say what was typed and measured (#933)
+
+## 4.40.42
+
+_Automated release: version and notes generated from pull requests merged since 4.40.41._
+
+### Fixed
+
+- An exception a tool does not catch in its main thread no longer ends the run with a traceback and
+  nothing on stdout: it is printed as a failure document, `kind: internal` (`code: INTERNAL_ERROR`,
+  exit 1), with the traceback kept on stderr and the files the run left on disk named.
+- Values that crashed are refused with `kind: input`: a time flag past 9007199254740 s, where a time is no longer held
+  to the millisecond (`loop
+  --crossfade 1e308`, `pad --start`, `overlay`/`graphics --end`, `caption --offset`), a `--fps` below 0.0005 (`fit --fps 0.0001`), a non-ASCII digit in `join
+  --allow-silent` and `FFMPEG_SKILL_ENCODE=quality=`,
+  `speedramp --speed 1` over a clip of no length, `insert --duration` under a millisecond, and a
+  still A-roll in `broll.py`. `caption --fps` under 0.5 no longer divides by zero.
+- `audio.py --limit --limit-mode true-peak` without `--limit-ceiling` runs its second pass when the
+  first overshoots 0 dBTP, instead of failing with a traceback and leaving the first pass's file.
+- An output written with no stream at all is `kind: output` before the tool reads its probe.
+- fix: a tool ends in a failure document, not a traceback (#932)
+
+## 4.40.41
+
+_Automated release: version and notes generated from pull requests merged since 4.40.40._
+
+### Fixed
+
+- An option given an empty value (`--end ""`, an unset shell variable) is refused instead of read as left out, on every tool; an option whose help says what empty means (`metadata.py --title ""` clears the tag) keeps it.
+- A negative time is refused by every tool that reads a time or a length (`look.py --at -1` wrote a frame stamped `-1:59:59.000`; `graphics.py` and `overlay.py --start/--end -1` were planned); `caption.py --offset` and a `cut.py --remove` range still take one.
+- 0 is refused where it meant nothing: `insert.py --width/--height`, `join.py --width/--height/--sample-rate`, `multicam.py --auto/--max-offset/--analyze-seconds/--width/--height`, `grid.py --font-size`, `sync.py --drift-window`.
+- `look.py --tiles`, `fit.py --aspect`, `overlay.py --position` and `check.py --expect-changed`'s rectangle read plain whole numbers (`1_0x1` was a 10x1 sheet, `+16:9` an aspect), and `fit.py --aspect 0:9` is refused (it gave `--width 200` a 200x200 frame).
+- `fit.py --rect` refuses another option whose value is the word `crop` (only `--fit crop` goes with it); `speedramp.py --speed --end 0.00001` is refused as a span that holds no frame, not as an unreadable `0.0-1e-05:2`.
+- `sync.py`, `join.py`, `multicam.py`, `grid.py`, `probe.py` and `verify.py` read their inputs around an option placed between them (`sync.py a b --json c` refused `c`).
+- `cropdetect.py --dry-run` and `insert.py --dry-run` plan on an input an earlier stage writes, as `scenes.py` does, instead of failing in ffmpeg or calling it a video.
+- fix: refuse values a tool cannot use instead of reading them as not given (#931)
+
+## 4.40.40
+
+_Automated release: version and notes generated from pull requests merged since 4.40.39._
+
+### Changed
+
+- README FAQ: two entries say that the 41 tools are not fixed commands (each takes typed flags and builds its ffmpeg command from them and from a probe of the input), and how to run the same edit on the next clip (rerun the tool, keep the `project.json`, `batch.py`), with what a pasted command line and a `--plan` file can and cannot do there (#929).
+- docs(readme): say the tools are not fixed commands, and how to rerun an edit on the next clip (#930)
+
+Closes: #929
+
+## 4.40.39
+
+_Automated release: version and notes generated from pull requests merged since 4.40.38._
+
+### Changed
+
+- `render.py`: a template render with `graphics` (any of the nine templates) now renders in one encode (`render_path: fused`) instead of falling back to the staged path. A 4.87 s 1080p reel with a title, a lower third, a progress bar, a text layer and loudness took 22.4 s instead of 43.0 s (one video encode instead of six). `graphics_stage` now names a template whose plan was refused.
+- Read graphics templates into the one-pass render (#928)
+
 ## 4.40.38
 
 _Automated release: version and notes generated from pull requests merged since 4.40.37._
