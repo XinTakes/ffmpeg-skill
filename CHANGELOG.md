@@ -1,5 +1,120 @@
 # Changelog
 
+## 5.5.1
+
+### Fixed
+
+- `edit --chapters chapters.txt --captions-to chapters.txt --overwrite` wrote the captions over the list of chapters. The
+  file is an input like any other now, and no input is written.
+- `edit --only 1-2 --first 0.5`, and `in.mp4@1-2 --first 0.5`, showed the first half second of the file and not of the
+  stretch. `--first`, `--duration` and `--last` count within the stretches now; `--from` and `--to` beside them are refused.
+- A single picture out of a stretch (`--only 0-0.5 -o cover.png`, `--last`, `--to`, `--cut`) could show a moment outside it.
+  It is taken from what is used. `--at` beside such a wish is refused: it is a moment of the input as it is.
+- `edit` dropped the subtitle tracks that somebody can switch on, without a word. They stay, with their languages, where the
+  times are what they were, in .mp4, .mov, .mkv and .webm. Where they cannot stay it is said before anything is made.
+- The one call that `edit` says for several (5.5.0) could make something else than they did: a picture of another moment
+  after a cut, a fade that fell on a new sound, two fades at one end, another brightness after a contrast. It is said
+  only where the order makes no difference. `tests/chains.py` makes both ways of 3,000 pairs of wishes and compares them.
+- A program or a script in `FFMPEG_SKILL_LISTENER` that was changed where it lies is asked again. Before, what it had heard
+  the last time came back.
+
+### Changed
+
+- A wish that has nothing to change in the file that is made is named in `notes`: `--gain: there is nothing in a .png for it
+  to change`. What the file cannot hold is refused before anything is written: `--captions-to track`, `--tag` and
+  `--chapters` where there is no place for them, `--mute` for a file that is nothing but sound.
+
+## 5.5.0
+
+### Added
+
+- An edit of what an edit made says the one call that does it all: `cut.mp4 was made by edit: one call does all of it,
+  and encodes the picture once instead of 3 times: ffmpeg-skill edit talk.mp4 -o out.mp4 --cut 1-2 --frame 9:16 --title Hi`.
+  Where the order of the steps counts, nothing is said. The one call makes the same, or what was meant: after
+  `--for shorts` letters also keep clear of the app's buttons, which a second call knows nothing about.
+
+### Changed
+
+- A file that was read is not asked about again while it is the same file: `crop`, `audio`, `denoise` and others start
+  three programs where they started six, and a tool that calls other tools hands on what it knows already.
+
+## 5.4.0
+
+### Added
+
+- `edit --focus right@4`: what is seen changes on the way, in one call and one encode. `all@4-6` shows all of it, `face@6`
+  follows the face. `edit tut.mp4 -o short.mp4 --frame 9:16 --bars --focus right@4` starts wide and is close from 4 s on.
+  Three calls did that before: 5.0 s, now 2.0 s, and the picture is encoded once and not twice.
+
+### Changed
+
+- Every command that starts FFmpeg is 0.1 to 0.2 s quicker: a picture out of a video takes 0.26 s, not 0.38 s. What a
+  build of FFmpeg can do is asked only when something is missing, and its version together with the first file.
+
+## 5.3.0
+
+### Changed
+
+- `scenes --beats` and `cut --snap beats` hear the beat of real music (#887). Of 60 made songs with a known tempo, 5.2.2
+  found the tempo, or half or double of it, in 49 and was sure of 10. Now it is 60 and 58. Playing without a beat, talk
+  and noise are no longer taken for music: 5 of 25 were, now none.
+- `check` names what it did not look at: what the picture shows, such as the same words twice (#902).
+
+## 5.2.2
+
+### Fixed
+
+- `make short` and `review` ran out of memory and died from about 28 stretches to cut out: every cut doubled what was
+  kept in mind. 280 cuts are planned as quickly as ten now.
+
+### Changed
+
+- `review` with a file of captions shows the words at once and listens for the pauses behind them. For an hour of talk
+  that is 0.2 s, not 38 s; the first plan is there after 25 s, not 43 s.
+- The review page answers faster when there is much to show: with an hour and 10,800 words a stroke takes 89 ms, not
+  160 ms.
+
+## 5.2.1
+
+### Fixed
+
+- The same `edit` or `make short` once more gave the first answer although a file had changed: the word times that lie
+  beside captions (`talk.words.json`), and any file whose size and time were what they had been. Every file a call reads
+  is known now, a small one by what is in it.
+- `make short --no-cache` gave the answer that was kept of the call before.
+
+### Changed
+
+- `edit --no-pauses --captions auto` takes the sound out of the file once, not twice.
+
+## 5.2.0
+
+### Added
+
+- `prove` says how fine it sees. What came out is spoilt on purpose, its pictures so and so much too late, and read once
+  more: "would have been noticed: sound beside its picture by 0.03 s". What would not have been noticed is said too.
+- `prove` says too: the first second shows nothing while its sound runs; a small picture and its sound come at different
+  times; one single picture for a whole song; `-itsoffset` is lost in a file with a sound alone; the files of a list have
+  other samples or clocks than the first; `zoompan` holds a video still; `-itsoffset` freezes what stands beside it; `-r`
+  behind numbered pictures leaves most of them out; and why `concat:` plays only the first of several MP4 files.
+- `tests/prove_faults.py`: 25 made-up mistakes, 33 that people asked about on Stack Overflow and Super User, and 31
+  commands that are right. 5.0.0 pointed out 15 of the 25, and 14 of the first 25 real ones.
+
+### Fixed
+
+- `prove` told a wrong length for clips with different clocks joined with `-c copy`: 10 s where ffmpeg makes 58 s.
+- `prove` said that the last seconds have no sound where a shorter sound was mixed into a longer one.
+- `prove` could not open numbered pictures (`f%03d.png`).
+- `prove` told sound out of step where `-copyts` lets a file start late: both are counted from the 0 of the file now.
+- `prove` looks at every stretch of the picture by itself: one stretch out of step among several was not told.
+- Sound that is 0.04 s off is told (it was 0.1 s), and where speed or the number of pictures is changed no more is told
+  than can be seen there.
+- What `silenceremove`, `mpdecimate`, a choice by scene and the like would take out is not known on a double: the length
+  is "at most" so much, the line says "less what silenceremove takes out", and where it goes out of the sound alone, that
+  picture and sound come apart behind it.
+- `trim` without `setpts` was not told where the sound had its `asetpts`.
+- A Matroska file whose sound starts late was given a double with too long a sound.
+
 ## 5.1.0
 
 ### Added

@@ -2,7 +2,7 @@
 //! file can be taken over as it is.
 
 use super::out::{self, Kind};
-use super::wish::{Fit, Focus, Input, Size, Wish, usual};
+use super::wish::{Fit, Focus, Input, See, Size, Wish, usual};
 use crate::make::cache::Cache;
 use crate::make::facts;
 use crate::make::listen;
@@ -15,7 +15,6 @@ use editing::pace::{self, Pace};
 use editing::places::Place;
 use editing::plan::{WHOLE, Window, framed, whole};
 use ffskill::state::{die, die_hint, note, st};
-use senses::voice;
 
 /// How a part's picture fills the frame.
 #[derive(Clone)]
@@ -28,6 +27,16 @@ pub enum Shown {
     Blur,
 }
 
+/// What is seen of a part from one frame of it to another.
+#[derive(Clone)]
+pub struct Sight {
+    pub from: u64,
+    pub to: u64,
+    pub shown: Shown,
+    /// What a `--focus` with a time says of it; None: what is said for all of it.
+    see: Option<See>,
+}
+
 #[derive(Clone)]
 pub struct Part {
     pub src: Source,
@@ -35,10 +44,27 @@ pub struct Part {
     pub pieces: Vec<(u64, u64)>,
     /// How many frames of the output it fills.
     pub frames: u64,
-    pub shown: Shown,
+    /// What is seen of it, from its first frame to its last without a gap: one, unless `--focus` says when.
+    pub views: Vec<Sight>,
 }
 
 impl Part {
+    /// The frames of the source that the output's frames `from` to `to` of this part are made of.
+    fn pieces_of(&self, from: u64, to: u64) -> Vec<(u64, u64)> {
+        let all: u64 = self.pieces.iter().map(|x| x.1 - x.0).sum();
+        let at = |n: u64| (n as f64 * all as f64 / self.frames.max(1) as f64).round() as u64;
+        let (from, to) = (at(from), at(to));
+        let mut before = 0;
+        let mut out = vec![];
+        for (a, b) in &self.pieces {
+            let (x, y) = (from.max(before), to.min(before + b - a));
+            if x < y {
+                out.push((a + x - before, a + y - before));
+            }
+            before += b - a;
+        }
+        out
+    }
     /// The stretches in seconds of the source.
     pub fn stretches(&self) -> Vec<(f64, f64)> {
         self.pieces
@@ -69,12 +95,14 @@ pub struct Work {
     pub cues: Option<usize>,
     /// Captions that go into the file as tracks, and their languages.
     pub tracks: Vec<(String, String)>,
+    /// The input's own subtitles that stay: which of them, how each is written, and its language.
+    pub own_tracks: Vec<(i64, &'static str, String)>,
 }
 
 /// What was looked for in the pictures: the window of each cropped input, and the faces in the output.
 #[derive(Default)]
 pub struct Looked {
-    windows: Vec<Option<Window>>,
+    windows: Vec<Vec<Option<Window>>>,
     faces: Vec<(u64, Face)>,
 }
 
@@ -125,6 +153,89 @@ fn clock(t: f64) -> String {
     format!("{}:{:04.1}", (t / 60.0) as u64, t % 60.0)
 }
 
+/// The stretches that are asked for by their times, as they were said; none is all of it. The first and the last
+/// seconds are those of the stretches that were named, where some were.
+fn asked(w: &Wish, i: &Input, end: f64) -> Vec<(f64, f64)> {
+    let named = &i.only;
+    if named.is_empty() {
+        if let Some(n) = w.last {
+            return vec![((end - n).max(0.0), end)];
+        }
+        if w.from.is_some() || w.to.is_some() || w.long.is_some() {
+            let from = w.from.unwrap_or(0.0);
+            let to = w.to.or(w.long.map(|l| from + l)).unwrap_or(end);
+            return vec![(from, to)];
+        }
+        return vec![];
+    }
+    // one that begins after the end is told by whoever asked
+    if w.last.is_none() && w.long.is_none() || named.iter().any(|k| k.0 >= end) {
+        return named.clone();
+    }
+    let named: Vec<_> = named.iter().map(|k| (k.0, k.1.min(end))).collect();
+    let all: f64 = named.iter().map(|k| k.1 - k.0).sum();
+    let (from, to) = match (w.last, w.long) {
+        (Some(n), _) => ((all - n).max(0.0), all),
+        (_, long) => (0.0, long.unwrap_or(all)),
+    };
+    let mut before = 0.0;
+    let mut kept = vec![];
+    for (a, b) in named {
+        let part = (
+            a + (from - before).clamp(0.0, b - a),
+            a + (to - before).clamp(0.0, b - a),
+        );
+        before += b - a;
+        if part.1 - part.0 > 0.001 {
+            kept.push(part);
+        }
+    }
+    kept
+}
+
+/// Without what is to be cut out.
+fn uncut(mut kept: Vec<(f64, f64)>, w: &Wish) -> Vec<(f64, f64)> {
+    for (a, b) in &w.cut {
+        kept = kept
+            .into_iter()
+            .flat_map(|k| [(k.0, k.1.min(*a)), (k.0.max(*b), k.1)])
+            .filter(|k| k.1 - k.0 > 0.01)
+            .collect();
+    }
+    kept
+}
+
+/// The moment of a video that a single picture shows: the one that is said, where the stretch begins, or the middle of
+/// what is used.
+fn moment(w: &Wish, i: &Input, src: &Source) -> f64 {
+    let end = src.seconds;
+    if let Some(at) = w.at {
+        return at;
+    }
+    let mut kept = asked(w, i, end);
+    if let Some(k) = kept.first().filter(|k| k.0 >= end) {
+        return k.0;
+    }
+    if kept.is_empty() {
+        kept.push((0.0, end));
+    }
+    let kept: Vec<_> = uncut(kept, w).iter().map(|k| (k.0, k.1.min(end))).collect();
+    let Some(first) = kept.first() else {
+        die("nothing is left of the video");
+    };
+    if w.from.is_some() {
+        return first.0;
+    }
+    let mut left = kept.iter().map(|k| k.1 - k.0).sum::<f64>() / 2.0;
+    for k in &kept {
+        if left < k.1 - k.0 {
+            return k.0 + left;
+        }
+        left -= k.1 - k.0;
+    }
+    first.0
+}
+
 /// The stretches of an input that are used. `ends`: it is the first one, and the last.
 fn stretches(
     w: &Wish,
@@ -134,14 +245,7 @@ fn stretches(
     did: &mut Vec<String>,
 ) -> Vec<(f64, f64)> {
     let end = src.seconds;
-    let mut kept = i.only.clone();
-    if let Some(n) = w.last {
-        kept = vec![((end - n).max(0.0), end)];
-    } else if w.from.is_some() || w.to.is_some() || w.long.is_some() {
-        let from = w.from.unwrap_or(0.0);
-        let to = w.to.or(w.long.map(|l| from + l)).unwrap_or(end);
-        kept = vec![(from, to)];
-    }
+    let mut kept = asked(w, i, end);
     if let Some(k) = kept.iter().find(|k| k.0 >= end) {
         die_hint(
             format!(
@@ -176,20 +280,21 @@ fn stretches(
         did.push(format!("{} stretches of {}", kept.len(), clock(end)));
     }
     if !w.cut.is_empty() {
-        for (a, b) in &w.cut {
-            kept = kept
-                .into_iter()
-                .flat_map(|k| [(k.0, k.1.min(*a)), (k.0.max(*b), k.1)])
-                .filter(|k| k.1 - k.0 > 0.01)
-                .collect();
-        }
+        kept = uncut(kept, w);
         let out: f64 = w.cut.iter().map(|c| c.1.min(end) - c.0.min(end)).sum();
         did.push(format!("took out {out:.1} s"));
     }
     let trims = w.trim && (ends.0 || ends.1);
     let said = if (w.no_pauses || trims) && src.sound {
-        let pcm = sound::for_the_ear(src, None);
-        pace::sounding(&pcm, &voice::chances(&pcm))
+        // whoever listens for ums or captions next takes the same sound
+        let listened = w.audio.is_none() && w.captions.as_deref() == Some("auto");
+        if (w.no_ums || listened) && src.seconds <= sound::SHARE {
+            sound::share(src);
+        }
+        let ear = sound::ear(src, None);
+        let said = pace::sounding(&ear.pcm, &ear.chances);
+        sound::known(ear.chances);
+        said
     } else {
         vec![]
     };
@@ -404,9 +509,11 @@ pub fn plan(w: &Wish) -> Work {
     for (k, (i, src)) in w.inputs.iter().zip(sources).enumerate() {
         let ends = (k == 0, k + 1 == count);
         let mut pieces = if kind == Kind::Still || src.still {
-            let at =
-                w.at.or(w.from)
-                    .unwrap_or(if src.still { 0.0 } else { src.seconds / 2.0 });
+            let at = if src.still {
+                w.at.or(w.from).unwrap_or(0.0)
+            } else {
+                moment(w, i, &src)
+            };
             if at > src.seconds + 0.05 && !src.still {
                 die(format!(
                     "{} is over at {}: there is no picture at {}",
@@ -435,16 +542,11 @@ pub fn plan(w: &Wish) -> Work {
         } else {
             fills(&src, n)
         };
-        let shown = if pictured {
-            shown_as(w, &src, size, fit)
-        } else {
-            Shown::All
-        };
         parts.push(Part {
             src,
             pieces,
             frames,
-            shown,
+            views: vec![],
         });
     }
     let mut overlap = 0;
@@ -480,11 +582,15 @@ pub fn plan(w: &Wish) -> Work {
         about: None,
         cues: None,
         tracks: vec![],
+        own_tracks: vec![],
         keep_picture: false,
         keep_sound: false,
         mono: false,
         did,
     };
+    for i in 0..work.parts.len() {
+        work.parts[i].views = sights(w, &work, i, pictured, fit);
+    }
     keep(w, &mut work);
     channels(w, &mut work);
     if w.captions.as_deref() == Some("auto") {
@@ -571,6 +677,11 @@ fn in_time(w: &Wish, work: &Work) {
     {
         late("--text", &l.text, l.from);
     }
+    if work.kind != Kind::Still
+        && let Some(v) = w.views.iter().find(|v| v.from >= end)
+    {
+        late("--focus", &v.said, v.from);
+    }
     if let Some(g) = w.gains.iter().find(|g| g.1 >= end) {
         late("--gain", &format!("{:+} dB", ffskill::py::g(g.0)), g.1);
     }
@@ -603,14 +714,19 @@ pub fn look(w: &Wish, work: &Work) -> Looked {
     let frame = (work.frame.width, work.frame.height);
     let mut out = Looked::default();
     for (i, p) in work.parts.iter().enumerate() {
-        let before = work.begins(i);
-        let cropped = matches!(p.shown, Shown::Window(None));
+        let begins = work.begins(i);
+        let is_cropped = |v: &Sight| matches!(v.shown, Shown::Window(None));
+        // where somebody has said what to see there is no face to look for
+        let chosen = |v: &Sight| match v.see {
+            Some(See::At(f)) => Some(f),
+            Some(_) => None,
+            None => w.focus,
+        };
+        let centre = |v: &Sight| w.centre && v.see.is_none();
         let written =
             w.title.is_some() || w.burned() || !w.letters.is_empty() && w.letters_at.is_none();
-        let chosen = w.focus.filter(|_| cropped);
-        let seen = if (cropped && !w.centre && chosen.is_none()
-            || written
-            || w.old_captions == Old::Cut)
+        let follows = |v: &Sight| is_cropped(v) && !centre(v) && chosen(v).is_none();
+        let seen = if (p.views.iter().any(follows) || written || w.old_captions == Old::Cut)
             && w.turn == 0
             && !p.src.still
             && p.src.seconds >= 0.5
@@ -631,79 +747,83 @@ pub fn look(w: &Wish, work: &Work) -> Looked {
         };
         let mut clip = p.src.clip.clone();
         clip.shown = turned(w, &p.src);
-        let old_captions = match w.old_captions {
-            Old::Auto if cropped && w.burned() => Old::Cut,
-            Old::Auto => Old::Keep,
-            o => o,
-        };
-        let edit = Edit {
-            old_captions,
-            look_at: chosen.map_or(vec![], |f| {
-                vec![(0.0, clip.seconds + 1.0, middle(f, clip.shown, frame))]
-            }),
-            ..Edit::default()
-        };
-        let nobody = seen.empty();
-        let (window, mut faces) = framed(
-            &clip,
-            &p.pieces,
-            if w.centre { &nobody } else { &seen },
-            &edit,
-            frame,
-        );
-        if !cropped {
-            // the whole picture is shown: where it lies in the frame, in parts of that
-            let (own, wanted) = (
-                clip.shown.0 as f64 / clip.shown.1 as f64,
-                frame.0 as f64 / frame.1 as f64,
-            );
-            let (kx, ky) = match p.shown {
-                Shown::All => (1.0, 1.0),
-                _ if own > wanted => (1.0, wanted / own),
-                _ => (own / wanted, 1.0),
-            };
-            let (dx, dy) = ((1.0 - kx) / 2.0, (1.0 - ky) / 2.0);
-            let place = |v: f32, k: f64, d: f64| (v as f64 * k + d) as f32;
-            let mut frames = 0;
-            faces.clear();
-            for (a, b) in &p.pieces {
-                for l in &seen.looks {
-                    let n = p.src.frame(l.t);
-                    if *a <= n && n < *b {
-                        faces.extend(l.faces.iter().map(|f| {
-                            let f = Face {
-                                x: place(f.x, kx, dx),
-                                y: place(f.y, ky, dy),
-                                w: f.w * kx as f32,
-                                h: f.h * ky as f32,
-                                ..f.clone()
-                            };
-                            (frames + n - a, f)
-                        }));
-                    }
-                }
-                frames += b - a;
-            }
-        }
         // from the source's frames to the output's
         let all: u64 = p.pieces.iter().map(|x| x.1 - x.0).sum();
         let k = p.frames as f64 / all.max(1) as f64;
-        out.faces.extend(
-            faces
-                .into_iter()
-                .map(|(n, f)| (before + (n as f64 * k) as u64, f)),
-        );
-        let old = seen.subtitles().is_some();
-        if window.view == WHOLE && (old || w.old_captions == Old::Cut) {
-            old_ones(w, old, cropped && window.across && window.part < 0.9999);
+        let mut windows = vec![];
+        for v in &p.views {
+            let cropped = is_cropped(v);
+            let pieces = p.pieces_of(v.from, v.to);
+            let old_captions = match w.old_captions {
+                Old::Auto if cropped && w.burned() => Old::Cut,
+                Old::Auto => Old::Keep,
+                o => o,
+            };
+            let edit = Edit {
+                old_captions,
+                look_at: chosen(v).filter(|_| cropped).map_or(vec![], |f| {
+                    vec![(0.0, clip.seconds + 1.0, middle(f, clip.shown, frame))]
+                }),
+                ..Edit::default()
+            };
+            let nobody = seen.empty();
+            let (window, mut faces) = framed(
+                &clip,
+                &pieces,
+                if centre(v) { &nobody } else { &seen },
+                &edit,
+                frame,
+            );
+            if !cropped {
+                // the whole picture is shown: where it lies in the frame, in parts of that
+                let (own, wanted) = (
+                    clip.shown.0 as f64 / clip.shown.1 as f64,
+                    frame.0 as f64 / frame.1 as f64,
+                );
+                let (kx, ky) = match v.shown {
+                    Shown::All => (1.0, 1.0),
+                    _ if own > wanted => (1.0, wanted / own),
+                    _ => (own / wanted, 1.0),
+                };
+                let (dx, dy) = ((1.0 - kx) / 2.0, (1.0 - ky) / 2.0);
+                let place = |v: f32, k: f64, d: f64| (v as f64 * k + d) as f32;
+                let mut frames = 0;
+                faces.clear();
+                for (a, b) in &pieces {
+                    for l in &seen.looks {
+                        let n = p.src.frame(l.t);
+                        if *a <= n && n < *b {
+                            faces.extend(l.faces.iter().map(|f| {
+                                let f = Face {
+                                    x: place(f.x, kx, dx),
+                                    y: place(f.y, ky, dy),
+                                    w: f.w * kx as f32,
+                                    h: f.h * ky as f32,
+                                    ..f.clone()
+                                };
+                                (frames + n - a, f)
+                            }));
+                        }
+                    }
+                    frames += b - a;
+                }
+            }
+            out.faces.extend(
+                faces
+                    .into_iter()
+                    .map(|(n, f)| (begins + v.from + (n as f64 * k) as u64, f)),
+            );
+            let old = seen.subtitles().is_some();
+            if window.view == WHOLE && (old || w.old_captions == Old::Cut) {
+                old_ones(w, old, cropped && window.across && window.part < 0.9999);
+            }
+            windows.push(cropped.then_some(window));
         }
-        out.windows.push(cropped.then_some(window));
+        out.windows.push(windows);
     }
-    if w.focus.is_some()
-        && !work
-            .parts
-            .iter()
-            .any(|p| matches!(p.shown, Shown::Window(_)))
+    let looks = |v: &Sight| matches!(v.shown, Shown::Window(_));
+    if (w.focus.is_some() || !w.views.is_empty())
+        && !work.parts.iter().any(|p| p.views.iter().any(looks))
     {
         note("--focus: nothing is cropped off here, so there is nothing to choose");
     }
@@ -764,13 +884,62 @@ fn middle(f: Focus, (sw, sh): (i64, i64), (fw, fh): (u32, u32)) -> f64 {
 impl Work {
     pub fn settle(&mut self, w: &Wish, looked: Looked) {
         for (p, win) in self.parts.iter_mut().zip(looked.windows) {
-            if win.is_some() {
-                p.shown = Shown::Window(win);
+            for (v, win) in p.views.iter_mut().zip(win) {
+                if win.is_some() {
+                    v.shown = Shown::Window(win);
+                }
             }
         }
         self.faces = looked.faces;
         say(w, self);
     }
+}
+
+/// What is seen of part `i`: the frames of it at which that changes, by the times of `--focus`.
+fn sights(w: &Wish, work: &Work, i: usize, pictured: bool, fit: Fit) -> Vec<Sight> {
+    let (p, begins) = (&work.parts[i], work.begins(i));
+    let shown = |see: Option<See>| match see {
+        _ if !pictured => Shown::All,
+        None => shown_as(w, &p.src, (work.frame.width, work.frame.height), fit),
+        Some(see) => {
+            let fit = match (see, fit) {
+                (See::All, Fit::Blur) => Fit::Blur,
+                (See::All, _) => Fit::Bars,
+                _ => Fit::Crop,
+            };
+            shown_as(w, &p.src, (work.frame.width, work.frame.height), fit)
+        }
+    };
+    // as frames of this part
+    let second = work.frame.rate.0 as f64 / work.frame.rate.1 as f64;
+    let at = |t: f64| ((t * second).round() as u64).clamp(begins, begins + p.frames) - begins;
+    let views = w
+        .views
+        .iter()
+        .filter(|_| pictured && work.kind != Kind::Still);
+    let views: Vec<(u64, u64, See)> = views
+        .map(|v| (at(v.from), v.to.map_or(p.frames, at), v.see))
+        .collect();
+    let mut edges: Vec<u64> = views.iter().flat_map(|v| [v.0, v.1]).collect();
+    edges.extend([0, p.frames]);
+    edges.sort_unstable();
+    edges.dedup();
+    let mut out: Vec<Sight> = vec![];
+    for (from, to) in edges.iter().copied().zip(edges.iter().skip(1).copied()) {
+        // where two speak of the same moment the later one is meant
+        let on = views.iter().rev().find(|v| v.0 <= from && to <= v.1);
+        let see = on.map(|v| v.2);
+        match out.last_mut() {
+            Some(last) if last.see == see => last.to = to,
+            _ => out.push(Sight {
+                from,
+                to,
+                shown: shown(see),
+                see,
+            }),
+        }
+    }
+    out
 }
 
 fn shown_as(w: &Wish, src: &Source, (fw, fh): (u32, u32), fit: Fit) -> Shown {
@@ -793,7 +962,13 @@ fn keep(w: &Wish, work: &mut Work) {
     let whole = work.kind != Kind::Still && work.whole(w);
     let p = &work.parts[0];
     let same_frame = (work.frame.width as i64, work.frame.height as i64) == p.src.shown
-        && matches!(p.shown, Shown::All);
+        && matches!(
+            p.views[..],
+            [Sight {
+                shown: Shown::All,
+                ..
+            }]
+        );
     work.keep_picture = whole
         && work.kind == Kind::Video
         && same_frame
@@ -841,8 +1016,10 @@ fn say(w: &Wish, work: &mut Work) {
     let f = &work.frame;
     if !matches!(work.kind, Kind::Sound | Kind::Words) && (f.width as i64, f.height as i64) != shown
     {
-        let how = match &work.parts[0].shown {
-            Shown::Window(Some(_)) if w.focus.is_some() => ", cropped where --focus says".into(),
+        let how = match &work.parts[0].views[0].shown {
+            Shown::Window(Some(_)) if w.focus.is_some() || work.parts[0].views[0].see.is_some() => {
+                ", cropped where --focus says".into()
+            }
             Shown::Window(Some(win)) if win.path.with_face > 0 => {
                 format!(
                     ", the face in it in {} of {} looks{}",
@@ -864,7 +1041,16 @@ fn say(w: &Wish, work: &mut Work) {
             f.width, f.height, shown.0, shown.1
         ));
     }
-    let views = work.parts.iter().filter_map(|p| match &p.shown {
+    let one = |p: &Part| p.views.iter().all(|v| matches!(v.shown, Shown::All));
+    if !matches!(work.kind, Kind::Sound | Kind::Words | Kind::Still) && !work.parts.iter().all(one)
+    {
+        for v in &w.views {
+            let to = v.to.map_or(String::new(), |t| format!(" to {}", clock(t)));
+            did.push(format!("--focus {} from {}{to}", v.said, clock(v.from)));
+        }
+    }
+    let views = work.parts.iter().flat_map(|p| &p.views);
+    let views = views.filter_map(|v| match &v.shown {
         Shown::Window(Some(win)) if win.view != WHOLE => Some(win.view),
         _ => None,
     });

@@ -13,7 +13,6 @@ use ffskill::see;
 use ffskill::state::{die_hint, joined, warn};
 use senses::faces::Finder;
 use senses::murmur;
-use senses::voice;
 use senses::whisper::Track;
 use serde_json::{Value, json};
 
@@ -88,14 +87,13 @@ pub fn heard(src: &Source, ask: &Ask, cache: &Cache, told: impl FnMut(f64, &[Wor
             .first()
             .zip(ask.within.last())
             .map(|(a, b)| (a.0, b.1));
-        let on = json!({"model": model.as_ref().map(|m| m.1.to_string_lossy()), "language": ask.language, "within": within, "ums": 2});
+        let on = json!({"model": model.as_ref().map(|m| ffskill::listener::known(&m.1)), "language": ask.language, "within": within, "ums": 2});
         let waiting = || {
             super::going_on("another run is listening to this file: waiting for what it hears ...")
         };
         let kept = cache.once_heard((&src.path, "a:0"), "heard", &on, waiting, || {
             let mut out = nothing();
-            let pcm = sound::for_the_ear(src, hull);
-            let chances = voice::chances(&pcm);
+            let sound::Ear { pcm, chances } = sound::ear(src, hull);
             let mut all = vec![];
             let zero = hull.map_or(0.0, |h| h.0);
             let parts = ask.within.iter().map(|w| (w.0 - zero, w.1 - zero));

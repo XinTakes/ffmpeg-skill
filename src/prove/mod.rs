@@ -8,6 +8,7 @@ mod read;
 mod run;
 mod say;
 mod stand;
+mod tried;
 
 use command::{Command, File};
 use ffskill::runner::{Output, make_temp_dir, remove_temp_dir, run_quiet};
@@ -30,7 +31,8 @@ in for your files, mostly in a second or two; nothing is read or written but the
   --json   the same as a document
 
 What goes by the content (silenceremove, select by scene, chromakey) and how it looks (colours, sharpness,
-quality) cannot be seen on a double: it is named, and the rest is proven.";
+quality) cannot be seen on a double: it is named, and the rest is proven. How fine it sees is tried each time: what came
+out is spoilt on purpose, and the answer says from which shift on that would have been noticed.";
 
 pub fn main() {
     let words = ffskill::args::argv();
@@ -92,6 +94,12 @@ pub fn main() {
                     for m in &t.mind {
                         println!("  ! {m}");
                     }
+                    if let Some(l) = &t.noticed {
+                        println!("  would have been noticed: {l}");
+                    }
+                    if let Some(l) = &t.missed {
+                        println!("  ! would not have been noticed here: {l}");
+                    }
                 }
                 Err(why) => println!("ffmpeg refuses it: {why}"),
             }
@@ -135,6 +143,17 @@ fn prove(runs: &[Command], dir: &str) -> Result<Proven, String> {
                     continue;
                 }
                 if n.get("f") != Some("lavfi") {
+                    if let Some(parts) = n.path.strip_prefix("concat:")
+                        && let Some(one) = parts.split('|').find(|p| {
+                            let end = p.rsplit('.').next().unwrap_or("").to_lowercase();
+                            ["mp4", "m4a", "m4v", "mov"].contains(&end.as_str())
+                        })
+                    {
+                        return Err(format!(
+                            "concat: puts the bytes of files behind each other, and of files like {one} only the first \
+                             plays: name them in a list (-f concat -i list.txt), or join them with the filter concat"
+                        ));
+                    }
                     if ffskill::runner::looks_like_url(&n.path) || n.path == "-" {
                         return Err(format!("{} is no file: only files have doubles", n.path));
                     }
@@ -189,13 +208,18 @@ fn prove(runs: &[Command], dir: &str) -> Result<Proven, String> {
                 true => read::whole_size(&m.file),
                 false => read::size(&log.stderr, &m.scaler),
             };
-            let seen = read::read(&m.file, &stands);
+            let seen = read::read(&m.file, &m.path, &stands);
             let middles: Vec<f64> = seen.seen.iter().map(|r| (r.from + r.to) / 2.0).collect();
             let shapes = match m.copied || seen.pictures == 0 {
                 true => vec![],
                 false => read::shapes(&twin(&m.file), &stands, &middles),
             };
-            told.push(Ok(say::one(c, k, m, size, &seen, &shapes, &stands)));
+            let one = say::one(c, k, m, (size, &seen, &shapes), &stands, &left_out);
+            let tried = match one.json["ends"].as_bool() {
+                Some(true) => tried::tried(&m.file, &seen, &stands, dir),
+                _ => None,
+            };
+            told.push(Ok(one.with(tried)));
         }
     }
     left_out.sort();

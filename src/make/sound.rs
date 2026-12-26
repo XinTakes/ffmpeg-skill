@@ -6,7 +6,9 @@ use super::source::Source;
 use ffskill::analysis::run_analysis;
 use ffskill::runner::{fail, limit_for, require_tool, stream_child, timed_out};
 use ffskill::state::die;
+use senses::voice;
 use std::io::{BufWriter, Write};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 pub const RATE: u64 = 48000;
 
@@ -63,6 +65,72 @@ pub fn for_the_ear(src: &Source, within: Option<(f64, f64)>) -> Vec<f32> {
         .iter()
         .map(|b| f32::from_le_bytes(*b))
         .collect()
+}
+
+/// A sound as [`for_the_ear`] reads it, and where somebody speaks in it.
+pub struct Ear {
+    pub pcm: Arc<Vec<f32>>,
+    pub chances: Vec<f32>,
+}
+
+/// All of one sound, for several who want the same: whoever needs it first takes it out of the file, and the others
+/// wait for that. An hour of it is 230 MB, so it is kept for one file, until [`forget`].
+struct Shared {
+    path: String,
+    pcm: Arc<OnceLock<Arc<Vec<f32>>>>,
+    /// Where somebody speaks in it, for the next who asks.
+    chances: Option<Vec<f32>>,
+}
+static SHARED: Mutex<Option<Shared>> = Mutex::new(None);
+/// Of a longer sound than this, in seconds, that much is not kept through work of another kind.
+pub const SHARE: f64 = 1800.0;
+
+fn shared() -> MutexGuard<'static, Option<Shared>> {
+    SHARED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// From now on all of this sound is taken out of its file once.
+pub fn share(src: &Source) {
+    *shared() = Some(Shared {
+        path: src.path.clone(),
+        pcm: Arc::default(),
+        chances: None,
+    });
+}
+
+/// All of a sound, or a stretch of it.
+pub fn pcm(src: &Source, within: Option<(f64, f64)>) -> Arc<Vec<f32>> {
+    let slot = match within {
+        None => shared()
+            .as_ref()
+            .filter(|s| s.path == src.path)
+            .map(|s| s.pcm.clone()),
+        Some(_) => None,
+    };
+    let take = || Arc::new(for_the_ear(src, within));
+    slot.map_or_else(take, |s| s.get_or_init(take).clone())
+}
+
+pub fn ear(src: &Source, within: Option<(f64, f64)>) -> Ear {
+    let pcm = pcm(src, within);
+    let known = match &mut *shared() {
+        Some(s) if within.is_none() && s.path == src.path => s.chances.take(),
+        _ => None,
+    };
+    let chances = known.unwrap_or_else(|| voice::chances(&pcm));
+    Ear { pcm, chances }
+}
+
+/// Where somebody speaks in the sound that is shared, for whoever asks next.
+pub fn known(chances: Vec<f32>) {
+    if let Some(s) = &mut *shared() {
+        s.chances = Some(chances);
+    }
+}
+
+/// Nobody wants it any more.
+pub fn forget() {
+    *shared() = None;
 }
 
 /// Write a sound as a WAV file of 32-bit floats. `mono`: of one channel, both being the same.
