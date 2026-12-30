@@ -1,8 +1,8 @@
 [package]
 name = "ffmpeg-skill-rs"
-version = "5.5.2"
+version = "5.6.0"
 edition = "2024"
-description = "A Rust port of ffmpeg-skill's tools, checked tool by tool against the Python version"
+description = "Local video editing, transcript-led cuts and production workflows in Rust with FFmpeg"
 license = "MIT"
 publish = false
 
@@ -19,8 +19,13 @@ editing = { path = "crates/editing" }
 senses = { path = "crates/senses" }
 miniz_oxide = "0.9"
 tiny-skia = "0.12"
+serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10.9"
 unicode-normalization = "0.1"
+unicode-segmentation = "1.14"
+caseless = "0.2.2"
+unicode-general-category = "1.1.0"
 
 # musl's own memory asks the system for every large block anew, a fifth of the time listening takes
 [target.'cfg(target_env = "musl")'.dependencies]

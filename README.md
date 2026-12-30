@@ -53,6 +53,16 @@ folders it may read and write; leave it out to allow all.
 
 </details>
 
+## New in 5.6
+
+Choose the opening from one take and the answer from another. Compare repeated lines in the transcript,
+time a title to a word and check every join in the finished video. The [local takes workflow](docs/takes.md)
+brings the editing steps of video-use into the Rust program.
+
+[See the operations from 19 specialist skills](docs/changes-5.6.md), including camera matching, audio
+reference matching, subtitle layout, OTIO exchange and delivery checks. Run `ffmpeg-skill contract --json`
+to see what is available. External models and renderers are optional.
+
 ## You say it, it is done
 
 Left of the green line is what you have. Right of it is what you get.
@@ -278,6 +288,11 @@ Environment variables. None has to be set.
 | `FFMPEG_SKILL_ENCODE` | How the single tools encode: `codec=h264,quality=18,preset=medium,hw=0`; with `locked`, no call may ask for something else |
 | `FFMPEG_SKILL_EMOJI_ASSETS` | A folder of emoji pictures (`1f389.png`) for `caption` and `graphics`, in place of the system's |
 | `FFMPEG_SKILL_CACHE` | Where is kept what was heard and seen in a clip; `off` keeps nothing |
+| `FFMPEG_SKILL_EXTENSIONS` | Absolute folder of trusted compatibility providers for the CLI |
+| `FFMPEG_SKILL_ENGINE` | Path to the current binary set by the CLI when starting a compatibility provider |
+| `FFMPEG_SKILL_WORKERS` | Absolute folder of trusted local inference workers, one executable per domain |
+| `FFMPEG_SKILL_MODEL_PYTHON` | Absolute Python interpreter for optional model packages when no worker folder is configured |
+| `FFMPEG_SKILL_HYPERFRAMES_CLI` | Absolute path to a trusted hyperframes.mjs entry point for rendering |
 | `FFMPEG_SKILL_MODELS` | Where the speech models lie |
 | `FFMPEG_SKILL_LISTENER` | Another program that listens in place of the model ffmpeg-skill brings, as its command line: `whisper-cli -m small.bin -ojf -of {out} -l {language:auto} -f {wav}` ([more](docs/listeners.md)) |
 | `FFMPEG_SKILL_USAGE_LOG` | `1`, or a file of your own: a line for each run, which `doctor --usage` counts. Nothing is recorded unless it is set |
