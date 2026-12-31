@@ -69,6 +69,202 @@ def replaced(run, words, now):
 
 
 @case
+def review_cut_times_and_chinese_rows(run):
+    # The display may split a long sentence. Its number and the word clock stay intact.
+    lines = ["今天我們來試試", "先看這段影片", "現在開始我們先把素材整理好再來看看效果",
+             "接著把這段放回時間軸看看字幕有沒有對齊", "最後檢查聲音和畫面確認沒有問題就能輸出"]
+    cues = [(0,2),(4,6),(8,15),(15,22),(22,27)]
+    (run.at / "zh.srt").write_text("".join(
+        f"{i}\n00:00:{a:02},000 --> 00:00:{b:02},000\n{line}\n\n"
+        for i,((a,b),line) in enumerate(zip(cues,lines),1)),encoding="utf-8")
+    run.make("-f lavfi -i color=s=180x320:r=10:d=29 -c:v libx264 -threads 2","talk.mp4")
+    doc = run("make short talk.mp4 --language zh --captions zh.srt --cut 2-4,6-8 --keep-pauses "
+              "--no-picture --details --page -o review.mp4")
+    assert doc["kept"] == [[0,2],[4,6],[8,29]], doc
+    assert doc["cut_times"] == [{"source":[0,2],"clip":[0,2]}, {"source":[4,6],"clip":[2,4]},
+                                {"source":[8,29],"clip":[4,25]}], doc
+    html = (run.at / doc["page"]).read_text(encoding="utf-8")
+    data,_ = json.JSONDecoder().raw_decode(html.split("const DATA = ",1)[1])
+    about = data["about"]
+    assert data["plan"]["cut_times"] == doc["cut_times"]
+    assert [i for a,b,i in about["rows"]] == [1,2,3,3,3], about
+    assert ["".join(w[0] for w in about["words"][a:b]) for a,b,i in about["rows"]] == lines
+    assert len(about["sentences"]) == 3
+    assert doc["sentences"] == 3
+
+
+@case
+def review_recovery_hint_round_trips(run):
+    names = ["-会議 動画.mp4", "O'Brien’s 声.mp4"]
+    for src, name in zip(["a.mp4", "b.mp4"],names):
+        shutil.copyfile(run.at / src,run.at / name)
+    result = subprocess.run([run.program,"edit","--json","--",*names],cwd=run.at,
+                            capture_output=True,text=True,encoding="utf-8")
+    assert result.returncode == 2, result
+    err = json.loads(result.stdout)["error"]
+    args = err["details"]["argv"]
+    assert args == ["ffmpeg-skill","edit","-o","OUTPUT","--",*names], err
+    if os.name != "nt":
+        assert shlex.split(err["hint"]) == args, err
+    else:
+        assert "PowerShell" in err["hint"] and "'O''Brien’’s 声.mp4'" in err["hint"], err
+    args[3]="joined.mp4"
+    subprocess.run([run.program,*args[1:]],cwd=run.at,check=True,capture_output=True)
+    length = subprocess.check_output(["ffprobe","-v","error","-show_entries","format=duration",
+        "-of","csv=p=0","joined.mp4"],cwd=run.at)
+    assert abs(float(length)-7)<.1, length
+
+
+@case
+def verified_smpte_fields_cannot_silently_reset_the_cut(run):
+    for time in ("0.5:00:01:00", "00:0.5:01:00", "00:00:01.5:00", "00:00:01:0.5",
+                 "00:00:01:25", "00:00:60:00", "00:60:01:00", "9"*60 + ":00:00:00"):
+        doc = run(f"cut a.mp4 --start {time}@25 --end 2.5 --accurate -o invalid.mp4", fails=1)
+        assert doc["error"]["kind"] == "input" and not (run.at / "invalid.mp4").exists(), doc
+    def cut(time, name):
+        run(f"cut a.mp4 --start {time} --end 2.5 --accurate -o {name}")
+        return subprocess.check_output(["ffmpeg", "-v", "error", "-i", name,
+                                       "-map", "0:v", "-f", "framemd5", "-"], cwd=run.at)
+    control = cut("00:00:01.4", "decimal.mp4")
+    assert cut("00:00:01:10@25", "timecode.mp4") == control
+
+
+@case
+def verified_metadata_survives_the_muxer(run):
+    def tags(name):
+        return json.loads(subprocess.check_output(["ffprobe","-v","error","-show_entries",
+            "format_tags","-of","json",name],cwd=run.at))["format"].get("tags",{})
+    run.make("-f lavfi -i testsrc2=s=160x90:r=25:d=1 -c:v mpeg2video -an", "no-tags.mpg")
+    old = run.at / "previous.mpg"
+    old.write_bytes(b"leave the previous delivery alone")
+    cmd = "metadata no-tags.mpg --title T --album A --artist B --genre Talk -o previous.mpg"
+    error = run(cmd, fails=1)["error"]
+    assert error["reason"] == "metadata_mismatch", error
+    assert {m["tag"] for m in error["details"]["mismatches"]} == {"title","album","artist","genre"}, error
+    assert old.read_bytes() == b"leave the previous delivery alone"
+    assert run(cmd + " --dry-run")["dry_run"] and old.read_bytes() == b"leave the previous delivery alone"
+    percent = run.at / "100%.mpg"
+    percent.write_bytes(b"unchanged")
+    run(cmd.replace("previous.mpg", "100%.mpg"), fails=1)
+    assert percent.read_bytes() == b"unchanged"
+    run.make("-f lavfi -i testsrc2=s=160x90:r=25:d=1 -c:v mpeg4 -bf 0", "original.avi")
+    doc = run("metadata original.avi --album Demo --title Title -o alias.avi")
+    actual = tags("alias.avi")
+    if "album" in actual:
+        assert actual["album"] == "Demo" and doc["tags"]["album"] == "Demo", doc
+    else:
+        assert actual["product"] == "Demo" and doc["tag_aliases"] == {"album":"product"}, doc
+    for source, ext in [("a.mp4","mp4"), ("one.wav","wav")]:
+        doc = run(f"metadata {source} --title Example -o written.{ext}")
+        assert tags(f"written.{ext}")["title"] == doc["tags"]["title"] == "Example"
+        run(["metadata",f"written.{ext}","--title","","-o",f"deleted.{ext}"])
+        assert not tags(f"deleted.{ext}").get("title")
+
+
+@case
+def verified_ogg_comments_follow_every_track(run):
+    def titles(name):
+        data = json.loads(subprocess.check_output(["ffprobe","-v","error","-show_entries",
+            "stream_tags","-of","json",name],cwd=run.at))
+        return [next((v for k,v in stream.get("tags",{}).items() if k.lower()=="title"), None)
+                for stream in data["streams"]]
+    for ext, codec in [("opus","libopus"), ("ogg","libvorbis")]:
+        run.make(f"-i one.wav -t 1 -map 0:a -map 0:a -c:a {codec}", f"pair.{ext}")
+        assert titles(f"pair.{ext}") == [None,None]
+        source = f"pair.{ext}"
+        for i, value in enumerate(("First","Second","")):
+            output = f"tagged-{i}.{ext}"
+            doc = run(["metadata",source,"--title",value,"-o",output])
+            assert titles(output) == [value or None]*2, doc
+            assert doc["tags"].get("title") == (value or None), doc
+            source = output
+
+
+@case
+def verified_probe_timeout_cleans_staged_delivery(run):
+    if os.name == "nt":
+        return
+    fake = run.at / "stall-probe"
+    fake.mkdir()
+    shim = fake / "ffprobe"
+    shim.write_text('#!/bin/sh\nfor arg do case "$arg" in *".stall.ffskill-"*.mp4) exec sleep 20;; esac; done\n'
+                    + 'exec ' + shlex.quote(shutil.which("ffprobe")) + ' "$@"\n')
+    shim.chmod(0o755)
+    old = run.at / "stall.mp4"
+    old.write_bytes(b"old delivery")
+    doc = run("metadata a.mp4 --title Title -o stall.mp4 --timeout 3", fails=124,
+              env={"PATH":str(fake)+os.pathsep+os.environ["PATH"]})
+    assert doc["error"]["kind"] == "timeout" and ".stall.ffskill-" not in doc["error"]["message"], doc
+    assert old.read_bytes() == b"old delivery" and not list(run.at.glob(".stall.ffskill-*.mp4")), doc
+
+
+@case
+def verified_review_page_distinguishes_full_source_from_short_export(run):
+    import base64
+    import re
+
+    def review(length, options="", env=None):
+        name = f"source-{length}.mp4"
+        if not (run.at / name).exists():
+            run.make(f"-f lavfi -i color=s=160x90:r=1:d={length} -c:v libx264 -threads 2", name)
+        cmd = f"make short {name} --only 0-1 --captions off --keep-pauses --keep-ums --no-picture --page -o handoff.mp4"
+        doc = run(cmd + options, env=env)
+        page = (run.at / doc["page"]).read_text(encoding="utf-8")
+        film = re.search(r'id="film">([^<]*)</script>',page)[1]
+        media = doc["page_media"]
+        assert media["embedded"] == bool(film) and media["source_seconds"] == length, media
+        assert media["finished_clip"] == "handoff.mp4"
+        if film:
+            assert media["reason"] is None and media["required_source"] is None
+            (run.at / "preview.mp4").write_bytes(base64.b64decode(film,validate=True))
+            duration = subprocess.check_output(["ffprobe","-v","error","-show_entries","format=duration",
+                "-of","csv=p=0","preview.mp4"],cwd=run.at)
+            assert abs(float(duration)-length) < .05, duration
+        else:
+            assert media["required_source"] == name and "needs the original file" in run.said, media
+            assert '"source":"' + name + '"' in page
+        return media
+    assert review(299)["embedded"]
+    assert review(300," --details")["embedded"]
+    assert review(301)["reason"] == "source_too_long"
+    if os.name != "nt":
+        # Fail only the page preview. The requested short must still succeed.
+        fake = run.at / "fail-preview"
+        fake.mkdir()
+        shim = fake / "ffmpeg"
+        shim.write_text('#!/bin/sh\nfor arg do case "$arg" in */film.mp4) exit 1;; esac; done\n'
+                        + 'exec ' + shlex.quote(shutil.which("ffmpeg")) + ' "$@"\n')
+        shim.chmod(0o755)
+        assert review(299, env={"PATH":str(fake)+os.pathsep+os.environ["PATH"]})["reason"] == "preview_encode_failed"
+
+
+@case
+def uninstall_preserves_custom_model_directories(run):
+    home = run.at / "temporary home"
+    home.mkdir()
+    env = {name: str(home) for name in ("USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA",
+        "XDG_CONFIG_HOME", "XDG_DATA_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME")}
+    custom = home / "shared models"
+    custom.mkdir()
+    other = custom / "keep.txt"
+    other.write_text("belongs to another program")
+    env["FFMPEG_SKILL_MODELS"] = str(custom)
+    for opts in (" --dry-run", ""):
+        doc = run("setup --uninstall" + opts + " --no-overwrite", env=env)
+        assert doc["removed"] == [] and other.read_text() == "belongs to another program", doc
+    # Test an application-owned model root as a positive control. Each common
+    # home resolves inside this fresh fixture, including on Windows and macOS.
+    env["FFMPEG_SKILL_MODELS"] = ""
+    for root in (home, home / "Library" / "Application Support"):
+        (root / "ffmpeg-skill" / "models").mkdir(parents=True)
+    preview = run("setup --uninstall --dry-run --no-overwrite", env=env)
+    path, = [Path(v) for v in preview["removed"]]
+    assert path.is_relative_to(home) and path.name == "models" and path.is_dir(), preview
+    doc = run("setup --uninstall --no-overwrite", env=env)
+    assert doc["removed"] == preview["removed"] and not path.exists() and other.is_file(), doc
+
+
+@case
 def a_rectangle_says_which_number_is_which(run):
     replaced(run, "redact a.mp4 -o o.mp4 --rect 10:20:100:50", "--x 10 --y 20 --width 100 --height 50")
     replaced(run, "redact a.mp4 --rect=10,20,100,50 -o o.mp4", "--x 10 --y 20 --width 100 --height 50")
@@ -627,6 +823,323 @@ def short_middle_clip_needs_room_for_two_transitions(run):
 
 
 
+def portrait(run, graph, duration=5, fps="25", name="moving.mp4"):
+    image = Path(__file__).resolve().parents[1] / "brand" / "example-1.jpg"
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+        f"color=0x363636:size=960x540:rate={fps}:duration={duration}", "-i", str(image),
+        "-f", "lavfi", "-i", f"sine=frequency=450:sample_rate=48000:duration={duration}",
+        "-filter_complex", graph, "-map", "[v]", "-map", "2:a", "-c:a", "aac",
+        "-c:v", "libx264", "-crf", "13", "-pix_fmt", "yuv420p", "-threads", "3",
+        "-fps_mode", "vfr", name,
+    ], cwd=run.at, check=True)
+
+
+def face_markers(run, name, width=304):
+    pixels = subprocess.check_output([
+        "ffmpeg", "-v", "error", "-xerror", "-i", name, "-vf", "crop=iw:8:0:132,format=rgb24",
+        "-fps_mode", "passthrough", "-f", "rawvideo", "-",
+    ], cwd=run.at)
+    size = width * 8 * 3
+    assert pixels and len(pixels) % size == 0
+    return [any(row[i] > 210 and row[i+1] > 210 and row[i+2] > 210 for i in range(0, len(row), 3))
+            for row in (pixels[n+12*width:n+15*width] for n in range(0, len(pixels), size))]
+
+
+@case
+def framing_follows_source_timestamps_across_cuts_and_gaps(run):
+    face = "[1:v]crop=240:280:840:112,drawbox=x=116:y=0:w=8:h=12:color=white:t=fill[p];"
+
+    def crop():
+        report = run("edit moving.mp4 --frame 9:16 -o narrow.mp4")
+        assert report["passed"]
+        plan, = report["framing_plan"]
+        assert plan["output_face_check"] is None
+        probe = subprocess.check_output(["ffprobe", "-v", "error", "-show_entries",
+            "stream=codec_type,start_time,duration", "-of", "json", "narrow.mp4"], cwd=run.at)
+        streams = {s["codec_type"]: s for s in json.loads(probe)["streams"]}
+        for key in ("start_time", "duration"):
+            assert abs(float(streams["video"][key]) - float(streams["audio"][key])) < 0.05, streams
+        return plan, face_markers(run, "narrow.mp4")
+
+    for shift, rate, drop in [(p, "25", "") for p in range(5)] + [
+            (2, "30000/1001", ""), (3, "25", ",select='not(eq(mod(n,10),4))'")]:
+        portrait(run, face + "[0:v]drawbox=x=0:y=0:w=iw:h=ih:color=0xaaaaaa:t=fill:"
+                 f"enable='mod(floor((n+{shift})/5),2)'[back];"
+                 f"[back][p]overlay=x='48+620*mod(floor((n-1+{shift})/5),2)':y=130{drop}[v]", 4, rate)
+        plan, seen = crop()
+        assert plan["selected"] > 0 and all(seen), (shift, rate, drop, len(seen), sum(seen), plan)
+        if rate == "25" and not drop:
+            assert len(seen) == 100
+
+    for gap, visible in [("", 125), (":enable='not(between(t,2,2.2))'", 119),
+                         (":enable='not(between(t,2,3))'", 99)]:
+        portrait(run, face + f"[0:v][p]overlay=x='48+124*t':y=130{gap}[v]")
+        plan, seen = crop()
+        assert sum(seen) == visible and seen == face_markers(run, "moving.mp4", 960), plan
+        if visible == 99:
+            assert all(seen[-49:])
+            assert {"lost", "reacquired"} <= {s["state"] for s in plan["output_frames"]}
+
+    trim = run("edit moving.mp4@0.04-0.12 --frame 9:16 -o short-look.mp4")
+    piece, = trim["framing_plan"]
+    assert piece["part"] == 1 and piece["samples"] == piece["selected"] == 0, piece
+    assert piece["output_frames"] == [{"from":0,"to":2,"state":"fallback"}], piece
+    assert face_markers(run, "short-look.mp4") == [True, True]
+
+
+@case
+def interview_clocks_preserve_source_and_output_cues(run):
+    for length in (5, 10):
+        run.make(f"-f lavfi -i color=s=320x180:r=25:d={length} -c:v libx264", f"base{length}.mp4")
+    (run.at / "joined.srt").write_text(
+        "11\n00:00:01,000 --> 00:00:01,800\nOne\n\n22\n00:00:06,000 --> 00:00:06,800\nTwo\n")
+    def make(inputs, options=""):
+        doc = run(f"edit {inputs} --speed 2 --captions joined.srt --captions-to timed.srt {options} -o timed.mp4")
+        return doc["caption_reports"][0], (run.at / "timed.srt").read_text()
+    outside, _ = make("base5.mp4")
+    assert outside["losses"] == [dict(cue=2,id="22",start=6,end=6.8,action="dropped",reason="outside_source")], outside
+    (run.at / "empty-style.srt").write_text(
+        "9\n00:00:01,000 --> 00:00:02,000\n<i> </i>\n\n10\n00:00:02,000 --> 00:00:03,000\nvisible\n")
+    burn = run("edit base5.mp4 --captions empty-style.srt -o no-empty.mp4")["caption_reports"][0]
+    assert burn["output_cues"] == 1 and burn["losses"] == [
+        dict(cue=1,id="9",start=1,end=2,action="dropped",reason="empty_text")], burn
+    (run.at / "tiny.srt").write_text(
+        "11\n00:00:00,000 --> 00:00:02,000\nFirst\n\n12\n00:00:01,900 --> 00:00:01,950\nHidden\n\n"
+        "13\n00:00:02,021 --> 00:00:02,045\nSubframe\n\n14\n00:00:03,000 --> 00:00:03,000\nZero\n\n"
+        "15\n00:00:03,500 --> 00:00:03,400\nReversed\n")
+    for clock, target in [("source", ""), ("output", "--captions-to picture,kept.srt")]:
+        doc = run(f"edit base5.mp4 --captions tiny.srt --caption-clock {clock} {target} -o tiny.mp4")
+        tiny = doc["caption_reports"][0]
+        assert tiny["burned_cues"] == 1 and tiny["output_cues"] == (3 if target else 1), tiny
+        assert sorted((r["id"],r["reason"]) for r in tiny["losses"]) == [
+            ("12","row_overlap"), ("13","frame_rounding"), ("14","too_short"), ("15","too_short")], tiny
+        if target:
+            kept = (run.at / "kept.srt").read_text()
+            assert "Subframe" in kept and "Hidden" in kept and kept.count("-->") == 3, kept
+    (run.at / "many.srt").write_text("".join(
+        f"{100+i}\n00:00:01,000 --> 00:00:02,000\nLine {i}\n\n" for i in range(20)))
+    for target in ["", "--captions-to picture,all-lines.srt"]:
+        many = run(f"edit base5.mp4 --captions many.srt {target} -o many.mp4")["caption_reports"][0]
+        n = many["burned_cues"]
+        assert 0 < n < 20 and many["output_cues"] == (20 if target else n), many
+        assert [r["id"] for r in many["losses"]] == [str(100+i) for i in range(n,20)], many
+        assert all(r["target"] == "picture" and r["reason"] == "row_capacity" and
+                   r["start"] == 1 and r["end"] == 2 for r in many["losses"]), many
+        if target:
+            assert (run.at / "all-lines.srt").read_text().count("-->") == 20, many
+    both = "base5.mp4 base5.mp4"
+    (run.at / "overlap.srt").write_text("5\n00:00:04,500 --> 00:00:05,800\nBoth\n")
+    overlap = run(f"edit {both} --crossfade 1 --captions overlap.srt --caption-clock source --captions-to overlap-out.srt -o overlap.mp4")
+    assert not overlap["caption_reports"][0]["losses"], overlap
+    overlap_text = (run.at / "overlap-out.srt").read_text()
+    assert "00:00:04,000 --> 00:00:05,000" in overlap_text, overlap_text
+    one, reference = make("base10.mp4")
+    assert one["clock"] == "source" and "00:00:00,500" in reference and "00:00:03,000" in reference
+    old, legacy = make(both)
+    assert old["clock"] == "output" and "Two" not in legacy and old["losses"] == [
+        {"cue": 2, "id": "22", "start": 6, "end": 6.8, "action": "dropped", "reason": "outside_output"}]
+    assert make("base10.mp4", "--caption-clock output")[1] == legacy
+    joined, shifted = make(both, "--caption-clock source")
+    # 2.5 s fills 63 frames at 25 fps. The second clip actually starts at
+    # 2.52 s, so its cue follows that join (within one frame of the unsplit cut).
+    expected = reference.replace("03,000", "03,020").replace("03,400","03,420")
+    assert joined["losses"] == [] and shifted == expected, (joined, shifted)
+    trimmed, _ = make("base5.mp4@1.4-4 base5.mp4@2-4", "--caption-clock source")
+    assert [(i["id"], i["action"], i["reason"]) for i in trimmed["losses"]] == [
+        ("11", "truncated", "source_removed"), ("22", "dropped", "source_removed")]
+    _, faded = make(both, "--caption-clock source --crossfade 0.4")
+    assert "00:00:02,620" in faded, faded
+    for target in ("--captions-to track", ""):
+        doc = run(f"edit {both} --speed 2 --captions joined.srt --caption-clock source {target} -o timed.mp4")
+        assert doc["passed"] and doc["caption_reports"][0]["output_cues"] == 2, doc
+        if target:
+            sub = subprocess.check_output(["ffmpeg", "-v", "error", "-i", "timed.mp4", "-map", "0:s:0",
+                                           "-f", "srt", "-"], cwd=run.at)
+            assert b"One" in sub and b"Two" in sub and b"00:00:03,020" in sub, sub
+        else:
+            for t, visible in [(0.7, True), (1.4, False), (3.2, True)]:
+                pixels = subprocess.check_output(["ffmpeg", "-v", "error", "-ss", str(t), "-i", "timed.mp4",
+                    "-frames:v", "1", "-pix_fmt", "gray", "-f", "rawvideo", "-"], cwd=run.at)
+                assert (max(pixels) > 100) == visible, t
+
+
+@case
+def interview_switches_are_explicit_and_repeatable(run):
+    from mcp import Client
+
+    portrait(run, "[1:v]split=2[u][z];[u]crop=240:280:840:112,drawbox=x=116:y=0:w=8:h=12:color=white:t=fill[p];"
+             "[z]crop=240:280:420:210,drawbox=x=116:y=0:w=8:h=12:color=yellow:t=fill[q];"
+             "[0:v][p]overlay=48:130[d];[d][q]overlay=668:130[v]", name="duo.mp4")
+    turns = [dict(speaker_id=s, start=a, end=b) for s, a, b in [("A", 0, 2), ("B", 2, 4), ("A", 4, 5)]]
+    plan = dict(clock="source", speakers={"A":"left", "B":"right"}, turns=turns)
+    def save(**opts):
+        (run.at / "turns.json").write_text(json.dumps(dict(plan, **opts)))
+    save()
+    cmd = "edit duo.mp4 --frame 9:16 --speaker-plan turns.json -o switch.mp4"
+    preview = run(cmd + " --dry-run")["speaker_plan"]
+    assert not (run.at / "switch.mp4").exists(), "dry run wrote switch.mp4"
+    doc = run(cmd)
+    assert doc["passed"] and preview == doc["speaker_plan"], doc
+    def check_interview(file):
+        # Positive evidence for both sides: white for A, yellow for B. A missing
+        # white marker alone cannot prove the right person was in the crop.
+        pixels = subprocess.check_output(["ffmpeg", "-v", "error", "-xerror", "-i", file,
+            "-vf", "crop=iw:8:0:132,format=rgb24", "-fps_mode", "passthrough", "-f", "rawvideo", "-"], cwd=run.at)
+        size = 304 * 8 * 3
+        assert len(pixels) == 125 * size, (file, "video bytes", len(pixels))
+        for frame in range(125):
+            start = frame * size + 4 * 304 * 3
+            row = pixels[start:start+304*3]
+            marker = [row[i+2] for i in range(0, len(row), 3) if min(row[i],row[i+1]) > 210]
+            assert len(marker) >= 4, (file, frame, "marker missing", marker)
+            yellow = sum(v < 125 for v in marker)
+            white = sum(v > 200 for v in marker)
+            assert (yellow >= 4 and not white if 50 <= frame < 100 else white >= 4 and not yellow), (
+                file, frame, "marker blue values", marker)
+
+        # Check the presentation interval independently of decoder padding in
+        # the last AAC packet, and every mono sample within its five seconds.
+        def audio(name):
+            stream = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "a",
+                "-show_entries", "stream=start_time,duration,sample_rate,channels", "-of", "json", name], cwd=run.at))
+            track, = stream["streams"]
+            assert track["channels"] == 1 and track["sample_rate"] == "48000", (name, track)
+            assert float(track["start_time"]) == 0 and abs(float(track["duration"]) - 5) < .001, (name, track)
+            pcm = subprocess.check_output(["ffmpeg", "-v", "error", "-xerror", "-i", name,
+                "-map", "0:a", "-f", "s16le", "-"], cwd=run.at)
+            end = 5 * 48000 * 2
+            assert end <= len(pcm) < end + 2048, (name, len(pcm))
+            return pcm[:end]
+
+        before, after = audio("duo.mp4"), audio(file)
+        assert before == after, (file, "first changed sample", next(i//2 for i, (a,b) in enumerate(zip(before,after)) if a != b))
+
+    check_interview("switch.mp4")
+    exclusive = [[0,2,"A"],[2,4,"B"],[4,5,"A"]]
+    def infer(result, operation="diarization/infer", status="completed"):
+        (run.at / "voices.json").write_text(json.dumps(dict(operation=operation, status=status, result=result)))
+    def suggest(**opts):
+        config = dict(clock="source", speakers=plan["speakers"], diarization="voices.json")
+        (run.at / "turns.json").write_text(json.dumps(dict(config, **opts)))
+    infer(dict(exclusive=exclusive))
+    suggest()
+    proposed = run(cmd + " --dry-run")["speaker_plan"]
+    assert [s["focus"] for s in proposed] == ["left", "right", "left"], proposed
+    assert all(s["evidence"] == "exclusive" for s in proposed), proposed
+    infer(dict(exclusive=exclusive, regular=[[0,2.2,"A"],[2,4,"B"],[4,5,"A"]]))
+    regular = run(cmd + " --dry-run")["speaker_plan"]
+    assert [s["focus"] for s in regular] == ["left","wide","right","left"], regular
+    assert regular[1]["reason"] == "overlap" and regular[1]["review"], regular
+    assert all(s["evidence"] == "regular" for s in regular), regular
+    suggest(min_confidence=.5)
+    assert run(cmd + " --dry-run")["speaker_plan"][0]["reason"] == "low_confidence"
+    suggest(turns=turns)
+    run(cmd + " --dry-run", fails=1)
+    suggest()
+    for job in [dict(result={}, status="failed"),dict(result=dict(exclusive=exclusive), operation="other"),
+                dict(result=dict(exclusive=[[0,3,"A"], [2,4,"B"]])),dict(result=dict(exclusive=exclusive,regular=[[0,1,""]]))]:
+        infer(**job)
+        run(cmd + " --dry-run", fails=1)
+    # Exercise a saved inference result through MCP with no engine installed.
+    infer(dict(exclusive=exclusive))
+    client = Client(run.program, run.at)
+    try:
+        client.ask("initialize", {"protocolVersion":"2025-11-25", "capabilities":{}, "clientInfo":{"name":"test","version":"1"}})
+        client.send("notifications/initialized", note=True)
+        args = dict(inputs=["duo.mp4"], output="remote.mp4", wishes=dict(frame="9:16", speaker_plan="turns.json", json=True))
+        result = client.ask("tools/call", {"name":"edit", "arguments":args})["result"]
+        assert not result["isError"] and json.loads(result["content"][0]["text"])["speaker_plan"] == proposed, result
+    finally:
+        client.p.stdin.close()
+        client.p.wait(timeout=20)
+    check_interview("remote.mp4")
+    save()
+    # A long overlay must not extend the picture or shorten copied audio.
+    run.make("-f lavfi -i color=s=80x40:r=25:d=7 -c:v libx264", "long-logo.mp4")
+    logo = run(cmd + " --logo long-logo.mp4")
+    assert logo["passed"], logo
+    check_interview("switch.mp4")
+    save(minimum=1, turns=[dict(start=0,end=1,speaker_id="A"),dict(start=1.52,end=5,speaker_id="B")])
+    delayed = run(cmd + " --dry-run")["speaker_plan"]
+    assert [(s["from"],s["focus"]) for s in delayed] == [
+        (0,"left"), (1,"wide"), (1.52,"wide"), (2,"right")], delayed
+    save(minimum=.5, turns=[dict(start=0,end=.2,speaker_id="A"),dict(start=.2,end=5,speaker_id="A")])
+    adjacent = run(cmd + " --dry-run")["speaker_plan"]
+    assert [s["focus"] for s in adjacent] == ["left","left"], adjacent
+    save()
+    fast = run(cmd + " --speed 2 --from 1 --dry-run")
+    assert [s["from"] for s in fast["speaker_plan"]] == [0, 0.52, 1.52], fast
+    save(turns=turns + [dict(start=1, end=3, speaker_id=None)])
+    overlap = run(cmd + " --focus right@1-2 --dry-run")["speaker_plan"]
+    assert [s["reason"] for s in overlap] == ["mapped", "manual", "overlap", "mapped", "mapped"], overlap
+    assert overlap[2]["focus"] == "wide", overlap
+    save(clock="output", min_confidence=.75, turns=[dict(start=0, end=1, speaker_id=None, confidence=1),
+         dict(start=1,end=2,speaker_id="A",confidence=.5)])
+    unknown = run(cmd + " --dry-run")["speaker_plan"]
+    assert [s["reason"] for s in unknown] == ["unknown", "low_confidence", "silence"], unknown
+    save(turns=[dict(start=0,end=1,speaker_id="A")], fallback="hold")
+    held = run(cmd + " --focus whole@0.5-1 --dry-run")["speaker_plan"]
+    assert held[-1]["focus"] == "whole" and held[-1]["reason"] == "silence", held
+    save(turns=[dict(start=0,end=2,speaker_id="A"), dict(start=2,end=2.2,speaker_id="B"),
+                dict(start=2.2,end=5,speaker_id="A",focus="30%")], minimum=.5)
+    quick = run(cmd + " --dry-run")["speaker_plan"]
+    assert [(s["reason"], s["focus"]) for s in quick] == [
+        ("mapped","left"), ("minimum","left"), ("anchor","30%")], quick
+    save(turns=[dict(start=0,end=1,speaker_id="A")], fallback="review")
+    run(cmd, fails=1)
+
+
+@case
+def optional_engines_distinguish_input_and_dependency_failures(run):
+    env = {"PATH": str(run.at), "FFMPEG_SKILL_WORKERS": str(run.at / "missing")}
+    def fail(name, job, kind):
+        err = run([name, "-", "--no-overwrite"], stdin=json.dumps(job), fails=2, env=env)["error"]
+        assert err["kind"] == kind and err["operation"] == name, err
+        return err["message"]
+
+    (run.at / "index.html").write_text("<html></html>")
+    fail("detection/ocr", {"input": "missing.png", "lang": "eng"}, "input")
+    fail("detection/ocr", {"input": "index.html", "lang": "bad-lang"}, "input")
+    assert "tesseract" in fail("detection/ocr", {"input": "index.html", "lang": "eng"}, "dependency")
+    assert "worker" in fail("transcription/infer", {"engine_id": "whisper", "request": {}}, "dependency")
+    render = dict(project=".", output="clip.mp4", width=320, height=180, fps=25, frames=10, alpha=False, audio=False)
+    fail("hyperframes/render", dict(render, width=0), "input")
+    assert "node" in fail("hyperframes/render", render, "dependency")
+    assert not (run.at / "clip.mp4").exists()
+    if os.name == "posix":
+        def stub(file, script):
+            file.write_text("#!/bin/sh\n" + script + "\n")
+            file.chmod(0o700)
+
+        worker = run.at / "transcription"
+        env["FFMPEG_SKILL_WORKERS"] = str(run.at)
+        job = {"engine_id": "example", "request": {}}
+        stub(worker, """echo '{"ok":true,"result":[]}' > "$2" """)
+        fail("transcription/infer", job, "verification")
+        stub(worker, """echo '{"ok":false,"error":"engine failed"}' > "$2"; exit 1""")
+        fail("transcription/infer", job, "execution")
+
+        for code, kind in ((0, "verification"), (1, "execution")):
+            stub(worker, """echo '{' > "$2"; exit """ + str(code))
+            fail("transcription/infer", job, kind)
+
+        # The browser path is relative to the project, even when invoked elsewhere.
+        project = run.at / "project"
+        project.mkdir()
+        (project / "index.html").write_text("<html></html>")
+        (project / "renderer.mjs").write_text("process.exit(1)")
+        for tool in ("node", "ffmpeg", "ffprobe"):
+            stub(run.at / tool, "exit 1")
+        env.update(FFMPEG_SKILL_HYPERFRAMES_CLI=str(project / "renderer.mjs"),
+                   HYPERFRAMES_BROWSER_PATH="local-browser")
+        render["project"] = "project"
+        assert "HYPERFRAMES_BROWSER_PATH" in fail("hyperframes/render", render, "dependency")
+        stub(project / "local-browser", "exit 1")
+        fail("hyperframes/render", render, "execution")
+
+
+
 @case
 def native_operations_share_the_same_answers_with_mcp(run):
     from mcp import Client
@@ -655,6 +1168,25 @@ def native_operations_share_the_same_answers_with_mcp(run):
             assert not mcp["isError"] and json.loads(mcp["content"][0]["text"]) == cli, (name, mcp)
             answers.setdefault(name.split("/")[0], cli["result"])
             answers[name] = cli["result"]
+        def score(name, job):
+            request = json.dumps(job)
+            cli = run([name, "-", "--no-overwrite"], env=env, stdin=request)
+            remote = client.ask("tools/call", {"name": "tool", "arguments": {"name": name, "args": [request, "--json"]}})["result"]
+            assert not remote["isError"] and json.loads(remote["content"][0]["text"]) == cli
+            return cli["result"]
+
+        for offset, threshold, matched in [(80, 0, 0), (20, 0, 0), (19, 0, 1), (0, 1, 1)]:
+            result = score("detection/score", dict(truth=[[0, 0, 20, 20]], found=[[offset, 0, 20, 20]], threshold=threshold))
+            assert result["matched"] == matched and result["precision"] == result["recall"] == matched
+        assert score("detection/score", dict(truth=[[0, 0, 20, 20]], found=[[0, 0, 10, 20]], threshold=0.5))["matched"] == 1
+        for step in [1, 0.1, 0.01]:
+            for hypothesis in [[], [[0, 1, "A"]]]:
+                result = score("diarization/score", dict(reference=[], hypothesis=hypothesis, step=step))
+                assert result["der"] is None and result["reason"] == "empty_reference"
+                assert result["false_alarm"] == len(hypothesis)
+        result = score("diarization/score", dict(reference=[[0, 0.004, "A"]], hypothesis=[], step=0.01))
+        assert result["der"] is None and result["reason"] == "reference_below_resolution"
+        assert answers["diarization/score"]["der"] == 0.5 / 3
         # A phrase can start in one speaker's turn and finish in another.
         segments = [
             {"id": "a", "text": "音響", "speaker_id": "A", "start": 1, "end": 2,

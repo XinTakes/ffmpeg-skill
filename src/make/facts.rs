@@ -149,6 +149,7 @@ pub fn heard(src: &Source, ask: &Ask, cache: &Cache, told: impl FnMut(f64, &[Wor
     }
     if let Some(f) = &ask.file {
         let said = listen::from_file(f, ask.language.as_deref().unwrap_or(""));
+        out.cue_starts = said.cue_starts;
         (out.words, out.language, out.from, out.known) =
             (said.words, said.language, said.from, true);
     }
@@ -174,6 +175,7 @@ pub fn heard(src: &Source, ask: &Ask, cache: &Cache, told: impl FnMut(f64, &[Wor
     };
     let ums = out.ums;
     let mut h = Heard::new(out.words, speech, out.language, out.from, out.known);
+    h.cue_starts = out.cue_starts;
     h.ums = ums;
     h
 }
@@ -308,7 +310,8 @@ fn in_runs(src: &Source, runs: Vec<(f64, f64)>, cache: &Cache) -> Seen {
     // a look that failed is not a look that found nobody
     let mut blind: Option<String> = None;
     for (from, to) in runs {
-        let on = json!({"from": few(from), "to": few(to), "rate": LOOKS});
+        let on =
+            json!({"from": few(from), "to": few(to), "rate": LOOKS, "sampling":"scene-pts-v2"});
         let kept = cache.once(
             "seen",
             &on,

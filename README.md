@@ -6,7 +6,7 @@
 
 <p align="center">
   You say what should change. One command makes it, in one encode, and checks the file it wrote.<br>
-  <sub>Runs on your machine · needs only FFmpeg · no account, no API key, nothing uploaded</sub>
+  <sub>Built-in editing runs locally with FFmpeg · no account or API key required</sub>
 </p>
 
 <p align="center">
@@ -24,6 +24,11 @@
 
 <p align="center"><b>English</b> · <a href="README.ja.md">日本語</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ko.md">한국어</a> · <a href="README.pt-BR.md">Português</a></p>
 
+Use Node.js 18 or later for `npx`. The standalone program needs no Node.js for basic edits.
+**Before opening untrusted media**, even with `ffprobe`, [isolate the job](SECURITY.md#untrusted-uploads).
+The skill does not start a sandbox. Review the [privacy notes](PRIVACY.md) before using
+external workers, renderer projects or a hosted agent.
+
 ```bash
 npx ffmpeg-skill setup
 ```
@@ -34,7 +39,7 @@ reads skills: `npx ffmpeg-skill setup --dir ITS_FOLDER_OF_SKILLS`.
 
 To caption what is said, and to take the ums out, it needs something to listen with. Once, choose one:
 
-- **Whisper small**, which 5.0 runs by itself, without Python: `npx ffmpeg-skill setup speech` (250 MB)
+- **Whisper small**, which runs on your machine, without Python: `npx ffmpeg-skill setup speech` (250 MB)
 - **any listener you like**, whisper.cpp, faster-whisper or Parakeet for one: [one setting](docs/listeners.md)
 
 Everything else works without it.
@@ -54,6 +59,11 @@ folders it may read and write; leave it out to allow all.
 </details>
 
 ## New in 5.6
+
+[Cut between two speakers](docs/interview.md) using approved screen positions and a turn list
+or a saved diarization result. Preview the switches before rendering. Use `--caption-clock source`
+for a subtitle file timed to several original clips. The [command lookup](docs/legacy-commands.md)
+shows which older workflows still need their original tools.
 
 Choose the opening from one take and the answer from another. Compare repeated lines in the transcript,
 time a title to a word and check every join in the finished video. The [local takes workflow](docs/takes.md)
@@ -157,9 +167,17 @@ ffmpeg-skill review talk.mp4
 <p><img src="brand/review.jpg" alt="The editor in the browser: the words on the left with one struck out, the upright picture with its caption in the middle, captions, title, pauses, framing and loudness on the right, and the timeline below with the kept stretches outlined in yellow."></p>
 
 It opens in your browser. Strike a word and the picture is cut there; type a title, drag the frame, pick a colour, and
-see it at once. **Make it** writes the file with no agent and no tokens. With `make short --page` the whole editor and a
-small copy of the video are one HTML file: send it to somebody who has nothing installed, and they send you back one line
-to paste to your agent.
+see it at once. **Make it** writes the file with no agent and no tokens. For a review copy, add `--page --json` to `make short`.
+Check `page_media.embedded` before sharing. When true, the HTML includes a preview of the **entire
+source**, including removed scenes. A reviewer can send back the edit as a line of text.
+For originals over 300 seconds or a failed preview, the page needs the original at
+`page_media.required_source`. Keep the same relative layout. An absolute file link works only where
+that path exists. The finished export always stays separate. [What the page can reveal](PRIVACY.md).
+
+Click **Source** under a transcript row to hear it in the original recording. **Copy cut times** lists each
+source and clip range in elapsed time. Use **Individual pauses** to restore one automatic cut. The timeline’s **Only this** action
+keeps the selected interval and clears previous manual cuts. Chinese text can occupy several rows with
+the same sentence number. For a corrected transcript, start with `ffmpeg-skill review talk.mp4 --captions corrected.srt --language zh`.
 
 ## Checked, not assumed
 
@@ -213,8 +231,8 @@ Another title, or a word corrected in the captions of a clip `make short` made: 
 ## What is inside
 
 One program. It brings its own eyes (it finds faces), its own ears (it hears where somebody speaks, and with a speech
-model what they say) and its own letters (text in any script your fonts have). It needs FFmpeg 6.1 or newer and nothing
-else: no Python, no graphics card, no network after `setup`.
+model what they say) and its own letters (text in any script your fonts have). Basic editing needs FFmpeg and ffprobe 6.1 or newer. It works offline without Python or a GPU.
+Optional models, renderers and third-party projects have their own requirements.
 
 <details>
 <summary><b>41 more tools</b>, for when one thing has to be exactly so</summary>

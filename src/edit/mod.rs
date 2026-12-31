@@ -11,6 +11,7 @@ pub mod out;
 mod picture;
 mod smaller;
 mod sound;
+mod speakers;
 mod wish;
 mod work;
 
@@ -63,6 +64,7 @@ pub fn main() {
     let w = wish::read();
     let mut inputs: Vec<String> = w.inputs.iter().map(|i| i.path.clone()).collect();
     let captions = w.captions.clone().filter(|c| c != "auto");
+    inputs.extend(w.speaker_plan.iter().cloned());
     inputs.extend(w.more_captions.iter().chain(&w.chapters_file).cloned());
     inputs.extend(
         [&captions, &w.audio, &w.music, &w.logo, &w.behind]
@@ -146,6 +148,7 @@ fn run(w: &Wish, work: &mut Work, dir: &str) {
     if let Some(s) = &said {
         work.cues = Some(s.pages.len());
         if work.kind == Kind::Words {
+            work.caption_reports.extend(s.report.clone());
             write_sidecar(&work.output, &letters::file(s, &out::ext(&work.output)));
             work.did.push(s.did.clone());
             return;
@@ -153,6 +156,8 @@ fn run(w: &Wish, work: &mut Work, dir: &str) {
         if w.tracked() {
             let more = w.more_captions.iter().map(|c| letters::of(w, work, c));
             let more: Vec<letters::Said> = more.collect();
+            work.caption_reports
+                .extend(more.iter().filter_map(|s| s.report.clone()));
             for s in std::iter::once(s)
                 .chain(&more)
                 .filter(|s| !s.pages.is_empty())
@@ -171,6 +176,9 @@ fn run(w: &Wish, work: &mut Work, dir: &str) {
     }
     make(w, work, dir, path, made, said.as_mut());
     if let Some(s) = &said {
+        if let Some(report) = &s.report {
+            work.caption_reports.insert(0, report.clone());
+        }
         for f in beside(w) {
             write_sidecar(f, &letters::file(s, &out::ext(f)));
             work.did.push(format!("{} in {f}", s.did));
@@ -303,7 +311,14 @@ fn make(
         let mut c = whole.clone();
         c.extend(track.iter().cloned());
         c.extend(out::picture(&output, quality, preset));
-        say(&mut c, &["-r", &rate, "-frames:v", &frames]);
+        say(&mut c, &["-r", &rate]);
+        // -frames:v can stop the entire muxer at the last video PTS (4.96 s
+        // for five seconds at 25 fps), discarding the final copied AAC packet.
+        // A whole input already ends at trim=end_frame in picture::part.
+        // Let the independent audio input run to EOF.
+        if !sound {
+            say(&mut c, &["-frames:v", &frames]);
+        }
         c
     };
     let mut crf = w.crf.unwrap_or(if w.smaller { 26 } else { 18 });
@@ -712,6 +727,47 @@ fn told(w: &Wish, work: &Work, checks: &[Condition]) {
         } else {
             doc.insert("bytes".into(), json!(size as u64));
             doc.insert("passed".into(), json!(odd.is_empty()));
+        }
+        if !work.switches.report.is_empty() {
+            doc.insert("speaker_plan".into(), json!(work.switches.report));
+        }
+        let mut framing = vec![];
+        for (i, part) in work.parts.iter().enumerate() {
+            for view in &part.views {
+                let work::Shown::Window(Some(win)) = &view.shown else {
+                    continue;
+                };
+                if win.part >= 0.9999 {
+                    continue;
+                }
+                let path = &win.path;
+                let n = path.moves.last().map_or(0, |m| m.to);
+                let frame = |t: u64| {
+                    work.begins(i)
+                        + view.from
+                        + (t as f64 * (view.to - view.from) as f64 / n.max(1) as f64).round() as u64
+                };
+                let intervals: Vec<_> = path
+                    .coverage
+                    .iter()
+                    .filter_map(|&(a, b, state)| {
+                        let (from, to) = (frame(a), frame(b));
+                        (to > from).then(|| json!({"from":from, "to":to, "state":state}))
+                    })
+                    .collect();
+                framing.push(
+                    json!({"part":i+1, "samples":path.looked, "selected":path.with_face,
+                    "planned_in_frame":path.in_frame, "output_face_check":null,
+                    "fallback": "hold_or_center_when_untracked",
+                    "output_frames":intervals}),
+                );
+            }
+        }
+        if !framing.is_empty() {
+            doc.insert("framing_plan".into(), json!(framing));
+        }
+        if !work.caption_reports.is_empty() {
+            doc.insert("caption_reports".into(), json!(work.caption_reports));
         }
         doc.insert("did".into(), json!(work.did));
         if !odd.is_empty() {

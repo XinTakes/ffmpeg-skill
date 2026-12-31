@@ -1,5 +1,94 @@
 # Changelog
 
+## 5.6.7
+
+- Jump from a transcript row to the original recording and copy each cut's source and clip times.
+  The times are elapsed from the start of each file (#1054).
+- Restore individual automatic pauses without undoing other edits (#1055). Split long Chinese
+  transcript rows at cue boundaries and natural breaks while preserving sentence numbers (#1056).
+- Show undo, redo and help on narrow screens (#1038). Offer manual copying if clipboard access fails
+  (#1039). Keep a finished render associated with the edit that produced it (#1041).
+- The timeline’s **Only this** action selects the entire interval and clears previous manual cuts consistently (#1037).
+  Preserve quoted filenames in the missing-output hint for multi-file edits (#1040).
+
+## 5.6.6
+
+- Verify requested container tags before replacing a delivery. Report lost values and
+  AVI's album mapping to `product`. Write, replace and clear Ogg and Opus comments on each
+  track. Clean up the staged file if inspection times out (#1004).
+- Reject fractional, out-of-range or overflowing SMPTE fields. Decimal seconds remain
+  valid in ordinary timestamps (#1005).
+- Keep npm's unpacked executables separate by version, OS and CPU, including when the
+  package directory is read-only (#1006).
+- `make short --page --json` reports whether the full source preview was embedded and
+  which files the reviewer needs. The editor explains when the source exceeds 300 seconds
+  or a preview failed. [Check the contents before sharing](PRIVACY.md) (#1007).
+
+## 5.6.5
+
+- Restore the missing Velisa logo on both website languages and check local links and JSON examples across the documentation.
+
+- `setup --uninstall` preserves custom model directories. If you set
+  `FFMPEG_SKILL_MODELS`, upgrade before uninstalling. Use `--dry-run --json`
+  to inspect the removal list.
+
+- Put [isolation guidance](SECURITY.md#untrusted-uploads) before the first command in
+  the installed skill, including probes and previews of untrusted uploads (#1000).
+  MCP also announces the precautions. Neither entry point creates a sandbox or changes FFmpeg.
+
+## 5.6.4
+
+- Keep the last copied audio packet when reframing an entire clip. On Windows the test
+  interview previously ended at 4.992 s instead of 5 s.
+
+- [Switch interview shots](docs/interview.md) from reviewed speaker turns and screen
+  positions with `edit --speaker-plan turns.json`. Preview the cuts with `--dry-run --json`
+  and override a switch with timed `--focus`. Edit can also suggest switches from saved
+  `diarization/infer` output. Both paths work without loading a model in edit (#991).
+- Use `--caption-clock source` to move an SRT or WebVTT file timed to several uncut
+  inputs through the edit. The existing output-clock default for multiple inputs stays
+  available. JSON reports dropped or shortened cues with original IDs and times (#995).
+
+## 5.6.3
+
+- `edit --frame` samples the actual source timestamps and includes each detected cut. A short
+  shot no longer borrows a face from across a cut. Cached observations are refreshed (#989).
+- The camera can reconnect a single moving face after a brief obstruction. Close competing
+  matches are flagged, and a pan is limited to one picture width per second within a shot (#990).
+- In `edit --json`, `framing_plan` reports sample counts and half-open output frame intervals.
+  `part` counts planned pieces starting at one, including splits for crossfades. A fallback
+  from the same shot can guide a short trim and is excluded from measured counts.
+  Visible and reacquired intervals describe the selected track at sample times. Review lost,
+  ambiguous or unmeasured spans with timed `--focus` overrides such as `all@2-3` or `right@3`.
+  A null `output_face_check` means the encoded result has not been checked for face retention.
+
+## 5.6.2
+
+- `diarization/score` returns a null error rate and a reason when reference speech covers zero
+  scoring ticks. Absolute times, including false alarms, remain available (#992).
+- `detection/score` requires some intersection even at threshold zero. Touching and disjoint
+  rectangles no longer count as matches (#993).
+- OCR, worker and renderer calls identify missing dependencies separately from invalid requests.
+  Execution and output verification errors have their own kinds. The exit code stays 2 (#994).
+
+## 5.6.1
+
+### Find a line in a transcript
+
+- Search one or more transcripts with `transcription/find` in the CLI or through MCP. A phrase can
+  span words and segments. Results include the matched text, timing, speaker information and nearby
+  lines. Japanese width variants, punctuation and case are handled locally in Rust (#987).
+- Overlapping word times now give the full interval of the match. An explicit unknown speaker stays
+  unknown when you select words. Search and selection reject invalid word numbering and out-of-range
+  timestamps.
+
+### Repeatable H.264 proxies
+
+- `ingest/proxy` uses one libx264 encoding thread to prevent intermittent differences between frames
+  from repeated encodes. This also applies when a GPU encode falls back to libx264. High-resolution
+  proxies may take longer to encode.
+- Standalone `proxy` keeps its defaults. Use `--x264-single-thread` for the same behavior (#987).
+
 ## 5.6.0
 
 ### Edit a conversation across takes
@@ -914,7 +1003,7 @@ _Automated release: version and notes generated from pull requests merged since 
   endpoint named in `BENCH_API_URL` / `BENCH_API_KEY` (never committed), with one `bash` tool and a
   limit of 20 calls, grades every output by measuring the file, and writes one results file under
   `benchmarks/results/`. `--dry-run` lists the tasks and the requests with no endpoint. The page,
-  [docs/benchmark.md](docs/benchmark.md) and the Pages site, is generated from those files and shows
+  [docs/benchmark.md](https://github.com/kajisho5/ffmpeg-skill/blob/bd7d720e2ff84d33c46bb2af58151c457adafa9e/docs/benchmark.md) and the Pages site, is generated from those files and shows
   the latest result per model and arm with date, release, correct count, calls per request and cost.
   It carries the figures published on 2026-11-21 (#633, #670, #675, #677, #684), each with its
   source; a figure the source did not state reads "not measured". The `benchmark` workflow runs it
