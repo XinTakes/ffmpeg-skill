@@ -112,8 +112,13 @@ fn part(w: &Wish, work: &Work, i: usize, p: &Part, g: &mut Graph) {
     };
     // `pass`: the last picture is kept, however short it is. Also where nothing changes: FFmpeg 7.1 forgets the rate at `setpts`, and `tpad` then holds no picture
     let pace = format!("fps={}:start_time=0:eof_action=pass,", rate(f.rate));
+    // the last picture stays for as long as the sound goes on after it
+    let shown = ffskill::analysis::own_length(&src.meta["video"]);
+    let held = shown
+        .map_or(2., |d| (src.clip.seconds - d) / w.speed + 2.)
+        .max(2.);
     let head = format!(
-        "{head}{slower},{pace}tpad=stop_mode=clone:stop_duration=2,trim=end_frame={},",
+        "{head}{slower},{pace}tpad=stop_mode=clone:stop_duration={held:.3},trim=end_frame={},",
         p.frames
     );
     let (fw, fh) = (f.width, f.height);
@@ -224,13 +229,22 @@ fn joined(work: &Work, g: &mut Graph) -> String {
     last
 }
 
-fn logo(w: &Wish, work: &Work, path: &str, g: &mut Graph) -> Over {
+/// The largest a logo may be, and how far from the edges it stands, in pixels: a box about an eighth as high as the
+/// frame is, and twice as wide.
+pub(super) fn logo_box(w: &Wish, work: &Work) -> (f64, f64, f64) {
     let f = &work.frame;
+    let least = f.width.min(f.height) as f64;
+    let short = least * if w.logo_at == "center" { 2.8 } else { 1.0 };
+    (
+        even(short * 0.26),
+        even(short * 0.12),
+        (least * 0.03).round(),
+    )
+}
+
+fn logo(w: &Wish, work: &Work, path: &str, g: &mut Graph) -> Over {
     let input = g.input(&["-i".into(), path.into()]);
-    // it fits a box about an eighth as high as the frame is, and twice as wide
-    let short = f.width.min(f.height) as f64 * if w.logo_at == "center" { 2.8 } else { 1.0 };
-    let (wide, tall) = (even(short * 0.26), even(short * 0.12));
-    let edge = (f.width.min(f.height) as f64 * 0.03).round();
+    let (wide, tall, edge) = logo_box(w, work);
     let (x, y) = match w.logo_at.as_str() {
         "top-left" => (format!("{edge}"), format!("{edge}")),
         "bottom-left" => (format!("{edge}"), format!("H-h-{edge}")),

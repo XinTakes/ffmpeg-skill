@@ -1,5 +1,158 @@
 # Changelog
 
+## 5.7.0
+
+- An agent can ask the person instead of guessing. `review talk.mp4 --ask '{"opening":[...],"unsure":[17]}'` opens one
+  screen with two or three ways to begin and the words it is not sure about, and returns at once. The candidates play
+  from the original, cut and captioned as they would be made, before anything is rendered. `review talk.mp4 --answer`
+  brings the choice back as an edit for `make short`. "You decide" is always there, and the agent's own choice is
+  marked first. Where no browser can open, the candidates are one numbered picture, and the answer is a number in the
+  chat: `--answer 2`. `--words` lists what is said with the number of every word. The question stays on this machine.
+- `review --json`, and `review --words`, `--ask` and `--answer` through MCP.
+- `make short --keep` and `--drop` cut by the times of `--captions` where no voice is found in the sound. They took only the
+  captions out, left the picture as long as it was, and said the sentences were gone.
+- `edit --text-vertical`: a column at a point low in the picture (`--text-at 50%,80%`) is no longer cut off at its edge,
+  numbers with a space between them stay upright, and a column keeps off one face among many.
+
+## 5.6.16
+
+- Write from top to bottom: `edit --text-vertical` turns `--title` and `--text` into columns, the first one at the
+  right, as Japanese stands on a sign. The long vowel mark, brackets and full stops take their upright forms, a
+  number of one or two digits stays upright in one square, and Latin words are turned. What is too long for the frame
+  goes on in the next column, and columns keep off faces and captions. Captions stay as they are.
+- Refuse `edit --no-pauses --keep-moving` for a sound without a picture also when nothing can be heard in it.
+
+## 5.6.15
+
+- Leave the pauses in which the screen changes: `--keep-moving`, for `silence` and for `edit --no-pauses`. On a screen
+  recording the seconds after a click are silent and are what the viewer waits for. `silence --list --keep-moving`
+  names them before anything is cut. Without the option everything is as it was.
+
+## 5.6.14
+
+- Edit the words of the review page without a mouse. Tab goes to the words, the arrows from word to word and from line
+  to line, Shift with them chooses several, Enter corrects, Delete takes out or puts back, and Escape lets go. A screen
+  reader is told the word and what became of it. With the pointer everything is as it was.
+
+## 5.6.13
+
+- Say to agents that your own recordings, and files you trust, are edited right here without a sandbox. The advice on
+  untrusted media did not say what is trusted, and agents refused to open people's own clips. For uploads from
+  strangers and downloads of unknown origin it stays as it was.
+- Show a camera in `multicam` from where its picture began. One that began 0.01 s after the shot was left out of the
+  whole shot, and one whose picture came later than its sound stood still until then. There is no flash of another
+  camera before it or after it.
+- Find the beat with `scenes --beats` in a fifth of the memory: an hour of sound took 1,067 MB and takes 204.
+- Say in `SKILL.md` that a copy keeps every sound track of a video; of a file that is sound alone it keeps the first.
+
+## 5.6.12
+
+- Keep `multicam` in time to the end. A camera that lost frames near a cut made every later picture late or early, one
+  that stopped before the others left a film with 25 s of picture and 40 s of sound, and cuts between two frames
+  added up. Where a camera has ended the first one is shown, where the first one has ended its last picture stays,
+  and a picture shorter than its sound is reported.
+- Refuse a verb that does not say how: `trim`, `resize`, `rotate`, `speed`, `volume` and the like without a value
+  gave back a copy and called it done. The refusal shows the whole call.
+- Leave the sounds 嗯, 呃 and 唔 out of the ranges proposed for several takes, as `silence --filler` does.
+- Say in `did` everything an `edit` did: black and white, mirrored, without sound, louder, another sound or music,
+  the loudness, the rate.
+- Keep the language of the sound in `edit` when the track is written anew, and say when it cannot be kept.
+- Refuse `--text-at` outside the picture or in a unit that is no pixel and no percent.
+- Take `check --aspect` in any spelling of a shape: `1920:1080` and `1.78:1` are `16:9`. What is no shape is refused.
+- Read long recordings in `scenes` and `silence` a piece at a time: half an hour of sound takes 50 MB, not 619.
+  Hash the files of `export --preset key-fill` the same way, and fail when one cannot be read.
+- Say in `contract` that `check`, `metadata`, `scenes`, `sync` and `waveform` take a file with only sound.
+- Find Claude Code in `setup` where `CLAUDE_CONFIG_DIR` says, also beside other agents.
+- Judge FFmpeg the same way in `setup` and `doctor`: an old build is `unsupported` in both, `ffmpeg` is asked for its
+  own version and not only `ffprobe`, and `doctor` names the one of the two that is missing.
+- Put the licences of everything built into the program beside it, in every package: `THIRD_PARTY_NOTICES.txt`.
+- List every format in `edit --help`, and what happens to further sound tracks. Lead from `timelapse` to
+  `edit --speed`, and say which megabyte `check --max-mb` counts.
+- Say in one page what happens over a size limit, to captions across a cut, to a dubbed line that is too long, when a
+  camera drops frames, and what of a Remotion render is checked: `docs/questions.md`.
+- Grade the benchmark by what is seen and heard. A black picture or silence of the right size and length passed in 13 of
+  the 24 requests. The published runs were graded before this and have not been repeated.
+
+## 5.6.11
+
+- Keep the file that was there when `cut --cut-params` or `--ripple` with `--overwrite` does not hold.
+- Keep every frame of a 24 fps Matroska file with AAC in `edit` and `make short`: a third was lost.
+- Keep sound between the steps of an audio project in floating point. `MIX` followed by `NORMALIZE`, or a
+  gain up and down again, no longer distorts. Sound that is still over full scale at the end is reported in
+  `notes`, and `AUTOMIX` takes 96 kHz sources.
+- Convert BT.601, BT.2020 and full-range sources to BT.709 in `video-editing/takes`. The film was labelled
+  BT.709 without a conversion, which shifted the colours of SD, 4K and some phone footage.
+  Layers in RGB and coloured captions keep their colour too, and no frame of the film shows between two
+  layers that follow each other.
+- Plan what `suggest` proposes in `video-editing/takes` when the words have no gap between them. The cut
+  lands less than a frame inside the dropped word, under the fade, and the wanted words stay in full.
+- Stay on the speaker during a pause or an overlap shorter than the `minimum` of `edit --speaker-plan`. It
+  went to the wide view, and stayed there for the whole minimum.
+- Put the ranges of `CONDENSE` and `PUNCH_IN` on whole frames once. No picture comes twice, the sound
+  has no hole at the joins, and the timeline is as long as the film.
+- Hold the last picture for as long as the sound goes on, and fail `edit` when the picture stops
+  before the sound.
+- Read the sound before a picture that starts late. `cut`, `edit` and `fit --from-center` lost it when they
+  began before the first picture, up to a second. `cut` of several parts from there no longer brings one
+  picture too many, and the picture starts at 0 with FFmpeg 9 as well.
+- Keep the word times of a project right when the picture starts late, when speech goes on after the last
+  picture, and for Matroska in and out. Words moved by the late start, and some of these projects were
+  refused with "render differs from timeline".
+- Keep the chapters through `PUNCH_IN` and a `CONDENSE` that plays faster, at their new times. A project says in
+  `notes` and `source_carry` which subtitles, chapters or sound tracks a step leaves out.
+- Show words in braces in the captions of `video-editing/takes`; `{note}` vanished. Take a last word that ends up to
+  half a second behind the picture, where the sound is longer, and a source that names no colour primaries.
+- Leave no single frame behind the last word when `transcription/select` removes it.
+- Write `<` in SRT from `subtitle/generate` as it is. Players showed `&lt;`.
+- Refuse a `PUNCH_IN` or a faster part of `CONDENSE` that falls between two frames, with its times.
+- Refuse a clip with `speed` or `reverse` in `nle-bridge/otio`, and carry a disabled track. They were lost
+  without a word.
+- Keep file dates and empty folders in `ingest/copy`, and the level through the crossfade of `sound-design/loop-bed`,
+  which dipped by 3 dB on wind, rain and other noise.
+- Say the right number of frames for a Matroska clip in `join`, and play the silence before a late sound at the
+  new speed in `fit --method speed`.
+
+## 5.6.10
+
+- MCP: refuse the whole `edit` when one input is not a file name (#1010), list every range field of
+  `look` (#1016), and return its measured change times next to the picture (#1031). JSON answers
+  come alone, also as `structuredContent`, with warnings in a block of their own (#1030).
+- MCP: read the help of `edit` and `make` through `tool` (#1032). `contract --names --json` lists
+  every operation in 4 KB and `contract NAME --json` describes one. The full contract is 290 KB.
+- Answer an unknown wish of `edit --json` in JSON (#1025).
+- Keep the captions file in what the review page copies for the agent (#1036), and keep the page
+  inside a 320 px wide screen.
+- Keep chapters with the sound when `freeze` holds the end of a file whose picture starts late. They were
+  up to one frame early.
+
+## 5.6.9
+
+- Preserve early and late audio when `freeze` and `reverse` receive tracks that start
+  at different times. Hold the boundary picture and fill missing sound with silence (#1008).
+  A difference under one frame, as in every ordinary Matroska file with AAC, is left as it was.
+- Start the picture on a whole frame there and move the sound with it, so that a 24 fps file keeps
+  every frame, and keep its chapters inside the film.
+- Count overlapping turns from the same speaker only once in `diarization/assign`.
+  Leave a tied word unassigned (#1009).
+- Keep user files and subfolders on `setup` reinstall. Preview the managed files
+  that will be replaced with `--dry-run` (#1014).
+- Put a folder in place of a linked skill folder without touching what the link points to, and
+  name what version 4 left beside the skill.
+- Fail `check` with a reason when an explicit `--aspect`, `--levels`, `--lufs` or
+  `--tp` requirement cannot be measured, including with `--no-loudness` (#1024).
+
+## 5.6.8
+
+- Process long `edit` audio in local blocks, including gain and loudness adjustment (#975,
+  #1002). No network service is involved. `--clean` and `--music` still buffer the track.
+- Check Mandarin terms against a local `--glossary` in `review` and `make short` (#1057).
+  Listen at the source timestamp and accept individual suggestions without retiming words.
+  Copied commands retain the caption, language and speech model options.
+  Keep the full recording's word times for corrections after narrowing a review
+  selection. Limit the last caption's display time to the clip duration.
+- Add a private [Mandarin benchmark](docs/mandarin.md) that scores uncorrected speech
+  recognition separately from glossary suggestions and caption layout.
+
 ## 5.6.7
 
 - Jump from a transcript row to the original recording and copy each cut's source and clip times.

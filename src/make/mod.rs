@@ -3,6 +3,7 @@
 
 pub(crate) mod captions;
 pub(crate) mod checks;
+mod choices;
 pub(crate) mod clean;
 pub(crate) mod facts;
 pub(crate) mod graph;
@@ -10,11 +11,13 @@ pub(crate) mod level;
 pub mod page;
 mod picture;
 mod pieces;
+mod question;
 pub(crate) mod render;
 mod server;
 mod short;
 pub(crate) mod sound;
 pub(crate) mod source;
+mod terms;
 
 use ffskill::args::{argv, refused, set_call};
 pub(crate) use ffskill::state::going_on;

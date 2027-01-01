@@ -3,6 +3,7 @@
 //! usually written: `1:30`, `720p`, `9:16`, `+6dB`, `2MB`.
 
 use editing::edit::{Old, ranges, time};
+use editing::places::Safe;
 use editing::places::{FRAMES, Place, place};
 use editing::style::Ink;
 use ffskill::args::{Opt, Parsed, Ty, Val, common_of, opt, parse_many};
@@ -39,6 +40,44 @@ pub enum At {
     Point(f64, f64),
     /// Their upper left corner, in pixels.
     Corner(f64, f64),
+}
+
+impl At {
+    /// How wide and high a block may be to stay in the picture where it is wanted, in pixels; `least` where next to
+    /// nothing is left.
+    pub fn room(self, (fw, fh): (f64, f64), edges: &Safe, least: f64) -> (f64, f64) {
+        let free = (
+            (1.0 - edges.left - edges.right) * fw,
+            (1.0 - edges.top - edges.bottom) * fh,
+        );
+        let (wide, high) = match self {
+            At::Side(..) => free,
+            At::Point(a, b) => (2.0 * a.min(1.0 - a) * fw, 2.0 * b.min(1.0 - b) * fh),
+            At::Corner(a, b) => (fw - a, fh - b),
+        };
+        (wide.max(least).min(free.0), high.max(least).min(free.1))
+    }
+    /// The upper left corner of a block, in pixels: its size and the frame's, and what the frame's edges keep free.
+    pub fn corner(
+        self,
+        (wide, tall): (f64, f64),
+        (fw, fh): (f64, f64),
+        edges: &Safe,
+    ) -> (f64, f64) {
+        match self {
+            // from one side of the free space to the other
+            At::Side(a, b) => (
+                edges.left * fw + a * ((1.0 - edges.left - edges.right) * fw - wide),
+                edges.top * fh + b * ((1.0 - edges.top - edges.bottom) * fh - tall),
+            ),
+            At::Point(a, b) => (a * fw - wide / 2.0, b * fh - tall / 2.0),
+            At::Corner(a, b) if a >= fw || b >= fh => ffskill::state::die_hint(
+                format!("--text-at {a},{b} is outside the picture, which is {fw}x{fh}"),
+                "--text-at 50%,80%, or bottom-left",
+            ),
+            At::Corner(a, b) => (a, b),
+        }
+    }
 }
 
 /// What is to stay in view when the picture's shape changes.
@@ -117,6 +156,7 @@ pub struct Wish {
     pub last: Option<f64>,
     pub cut: Vec<(f64, f64)>,
     pub no_pauses: bool,
+    pub keep_moving: bool,
     pub no_ums: bool,
     /// The silence at both ends goes.
     pub trim: bool,
@@ -151,6 +191,8 @@ pub struct Wish {
     pub letters_at: Option<At>,
     pub letters_ink: Ink,
     pub letters_size: Option<LetterSize>,
+    /// The title and the letters go from top to bottom.
+    pub downwards: bool,
     pub logo: Option<String>,
     /// What a green or blue screen is replaced with.
     pub behind: Option<String>,
@@ -222,7 +264,7 @@ const CORNERS: [&str; 5] = [
 /// Every wish: its names, the key it is kept under, whether a value follows, and what `--help` says.
 #[rustfmt::skip]
 pub const WISHES: &[(&[&str], &str, Takes, &str)] = &[
-    (&["-o", "--output", "--out"], "output", One, "the file to write; its extension says what it is: mp4, mov, mkv, webm, gif, jpg, png, mp3, m4a, wav"),
+    (&["-o", "--output", "--out"], "output", One, "the file to write; its extension says what it is (listed below)"),
     (&["--from", "--start", "--ss", "-ss", "--begin"], "from", One, "where to begin: 12.5, 1:30"),
     (&["--to", "--end", "-to"], "to", One, "where to end"),
     (&["--duration", "--seconds", "--length", "-t"], "long", One, "how long it may be, from the beginning"),
@@ -231,6 +273,7 @@ pub const WISHES: &[(&[&str], &str, Takes, &str)] = &[
     (&["--only", "--keep"], "only", One, "only these stretches, one after the other: 1:00-1:20,2:30-2:45"),
     (&["--cut", "--remove"], "cut", One, "without these stretches: 12-15,40-41.5"),
     (&["--no-pauses", "--cut-pauses", "--remove-pauses", "--no-silence", "--remove-silence", "--cut-silence"], "no_pauses", No, "take the pauses in the talking out"),
+    (&["--keep-moving"], "keep_moving", No, "with --no-pauses: leave those in which the picture changes, as after a click on a screen recording"),
     (&["--no-ums", "--cut-ums", "--remove-ums", "--no-fillers", "--remove-fillers", "--no-filler-words"], "no_ums", No, "take every um and uh in the talking out (needs setup speech)"),
     (&["--trim", "--trim-silence", "--trim-ends"], "trim", No, "take the silence at the beginning and at the end off"),
     (&["--crossfade", "--cross-fade", "--xfade", "--dissolve"], "crossfade", One, "each piece melts into the next for so many seconds, its sound too"),
@@ -260,6 +303,7 @@ pub const WISHES: &[(&[&str], &str, Takes, &str)] = &[
     (&["--text-at", "--text-position"], "letters_at", One, "top, bottom, left, right, center, bottom-left ..., or 50%,80%; unsaid: at the bottom, off faces and captions"),
     (&["--text-color", "--text-colour"], "letters_ink", One, "white (default), yellow, red, #FFD60A; the captions too"),
     (&["--text-size", "--font-size"], "letters_size", One, "48 (pixels) or 6% (of the height)"),
+    (&["--text-vertical", "--vertical-text", "--tategaki"], "downwards", No, "write --title and --text from top to bottom, as Japanese is on a sign; captions stay as they are"),
     (&["--logo", "--watermark", "--overlay"], "logo", One, "a picture laid into a corner"),
     (&["--logo-at", "--position", "--corner"], "logo_at", One, "top-left, top-right (default), bottom-left, bottom-right, center"),
     (&["--behind", "--background", "--replace-background", "--green-screen", "--greenscreen", "--chromakey", "--chroma-key"], "behind", One, "a photo or a video in place of the green or blue screen somebody stands before"),
@@ -278,7 +322,7 @@ pub const WISHES: &[(&[&str], &str, Takes, &str)] = &[
     (&["--for", "--platform"], "place", One, "where it goes: reels, shorts, tiktok, x, linkedin, youtube. Sets frame, loudness and the longest it may be"),
     (&["--max-mb", "--max-size", "--under", "--target-size", "--size-limit"], "most_mb", One, "no bigger than this: 10, 900KB"),
     (&["--smaller", "--compress"], "smaller", No, "as small as it gets before it shows: every video is tried at several strengths first"),
-    (&["--as", "--format"], "ext", One, "what to make when there is no -o: mp4, webm, gif, jpg, mp3, ..."),
+    (&["--as", "--format"], "ext", One, "what to make when there is no -o: one of the same extensions"),
     (&["--at", "--time"], "at", One, "for a picture: the moment to take"),
     (&["--chapters"], "chapters", One, "\"0:00 Intro, 0:20 Talk\", or a file with one on each line"),
     (&["--tag", "--metadata", "-metadata"], "tags", Many, "what the file says about itself: \"artist=Anna\". As often as you like"),
@@ -322,6 +366,12 @@ pub fn help() -> String {
         t.push_str(&format!("  {first:18} {help}\n"));
     }
     t.push_str("  --overwrite        replace a file that is there\n  --dry-run          say what would be done\n  --json             the answer as JSON\n");
+    t.push_str(&format!("\nOUTPUT is one of: {}\n", super::out::known()));
+    t.push_str(
+        "Of several sound tracks a change that keeps the source's sound keeps only the first, and `notes` says so: `probe` shows them.\n\
+         A copy of a video, as for another container or for tags, keeps them all.\n\
+         Subtitles stay where the output can hold them and nothing is cut or sped up; `notes` says which do not.\n",
+    );
     t
 }
 
@@ -416,8 +466,22 @@ fn turn(text: &str) -> Option<u32> {
 
 /// Two values written `a,b` or `axb`, each with its unit.
 fn pair(text: &str) -> Option<[(f64, String); 2]> {
-    let (a, b) = text.split_once([',', 'x', ' '])?;
-    Some([measured(a)?, measured(b)?])
+    // the x of 640x360, and not the one of 20px 20px
+    let by = |i: usize| (&text[..i], &text[i + 1..]);
+    let times = || {
+        text.match_indices('x')
+            .find(|(i, _)| !text[..*i].ends_with('p'))
+    };
+    let (a, b) = text
+        .split_once(',')
+        .or_else(|| times().map(|(i, _)| by(i)))
+        .or_else(|| text.split_once(' '))?;
+    let both = [measured(a)?, measured(b)?];
+    both.iter().all(|(_, u)| known(u)).then_some(both)
+}
+
+fn known(unit: &str) -> bool {
+    matches!(unit, "" | "px" | "%")
 }
 
 /// Sides by name, as parts: `left`, `bottom`, `top-right`.
@@ -455,7 +519,7 @@ pub(super) fn focus(text: &str) -> Option<Focus> {
         Some([(x, _), (y, _)]) => Some(Focus::Point(x, y)),
         None => match measured(&t)? {
             (v, u) if u == "%" => Some(Focus::Part(part(v / 100.0)?, part(v / 100.0)?)),
-            (v, _) if v < 0.0 => None,
+            (v, u) if v < 0.0 || !known(&u) => None,
             (v, _) if v <= 1.0 => Some(Focus::Part(Some(v), Some(v))),
             (v, _) => Some(Focus::Point(v, v)),
         },
@@ -471,7 +535,10 @@ fn letters_at(text: &str) -> Option<At> {
         return Some(At::Side(x.unwrap_or(0.5), y.unwrap_or(0.5)));
     }
     match pair(&t)? {
-        [(x, a), (y, b)] if a == "%" && b == "%" => Some(At::Point(x / 100.0, y / 100.0)),
+        [(x, a), (y, b)] if a == "%" && b == "%" => {
+            let inside = |v: f64| (0.0..=100.0).contains(&v);
+            (inside(x) && inside(y)).then_some(At::Point(x / 100.0, y / 100.0))
+        }
         [(x, a), (y, b)] if a == "%" || b == "%" || x < 0.0 || y < 0.0 => None,
         [(x, _), (y, _)] if x <= 1.0 && y <= 1.0 => Some(At::Point(x, y)),
         [(x, _), (y, _)] => Some(At::Corner(x, y)),
@@ -636,9 +703,10 @@ fn unknown(opts: &[Opt]) {
         let own = crate::find(&tool).map(|_| format!("{tool} --help"));
         let meant = crate::MEANT.iter().find(|m| m.0.contains(&tool.as_str()));
         if let Some(call) = meant.map(|m| m.1.to_string()).or(own) {
-            misread(
-                format!("edit has no {bare}, but there is a call for it"),
-                format!("ffmpeg-skill {call}"),
+            ffskill::args::refused(
+                &format!("edit has no {bare}, but there is a call for it"),
+                &[format!("ffmpeg-skill {call}")],
+                None,
             );
         }
         let longs: Vec<&str> = names
@@ -648,9 +716,10 @@ fn unknown(opts: &[Opt]) {
             .collect();
         let near = editing::near::close_match(bare, &longs);
         let meant = near.map_or(String::new(), |n| format!("; did you mean {n}?"));
-        misread(
-            format!("edit has no {bare}{meant}"),
-            "ffmpeg-skill edit --help lists every wish",
+        ffskill::args::refused(
+            &format!("edit has no {bare}{meant}"),
+            &["ffmpeg-skill edit --help lists every wish".into()],
+            None,
         );
     }
 }
@@ -744,6 +813,31 @@ pub fn read() -> Wish {
             );
         }
         output = words.pop();
+    }
+    // a verb alone, and nothing else that changes the file: a copy would pass for the work
+    // a file of text is what was heard, and a picture is the moment that is named
+    let named = output.clone().or_else(|| {
+        a.str("ext")
+            .map(|e| format!("x.{}", e.trim_start_matches('.')))
+    });
+    let made = match named.as_deref().map(super::out::kind) {
+        Some(Some(super::Kind::Words)) => true,
+        Some(Some(super::Kind::Still)) | None => a.given.contains(&"at"),
+        _ => false,
+    };
+    if let Some(verb) = super::VERB.get()
+        && let Some((_, like)) = super::OPEN.iter().find(|o| o.0.contains(&verb.as_str()))
+        && a.given
+            .iter()
+            .all(|k| super::HOW.contains(k) || SHARED.contains(k))
+        && words.len() < 2
+        && words.iter().all(|w| input(w).only.is_empty())
+        && !made
+    {
+        misread(
+            format!("{verb} does not say how: nothing would change"),
+            format!("ffmpeg-skill {verb} IN.mp4 {like} -o OUT.mp4"),
+        );
     }
     let wrong = |k: &str, v: &str, like: &str| -> ! {
         misread(
@@ -940,6 +1034,18 @@ pub fn read() -> Wish {
             _ => wrong("caption_clock", &v, "source or output"),
         }
     });
+    if a.flag("keep_moving") && !a.flag("no_pauses") {
+        ffskill::state::die_hint(
+            "--keep-moving says which pauses stay, and no pause is taken out here",
+            "pass --no-pauses as well",
+        );
+    }
+    if a.flag("downwards") && text("title").is_none() && a.list("letters").is_empty() {
+        ffskill::state::die_hint(
+            "--text-vertical says how --title and --text are written, and there is neither",
+            "--title \"苦くならないコーヒー\" --text-vertical",
+        );
+    }
     let w = Wish {
         inputs,
         output,
@@ -949,6 +1055,7 @@ pub fn read() -> Wish {
         last: moment("last"),
         cut: spans("cut"),
         no_pauses: a.flag("no_pauses"),
+        keep_moving: a.flag("keep_moving"),
         no_ums: a.flag("no_ums"),
         trim: a.flag("trim"),
         crossfade: positive("crossfade", "1").unwrap_or(0.0),
@@ -1012,6 +1119,7 @@ pub fn read() -> Wish {
             }
             _ => wrong("letters_size", &v, "48 or 6%"),
         }),
+        downwards: a.flag("downwards"),
         logo: text("logo"),
         behind: text("behind"),
         logo_at,

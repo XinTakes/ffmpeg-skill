@@ -5,6 +5,7 @@
 mod about;
 mod behind;
 mod chain;
+mod downwards;
 mod fits;
 mod letters;
 pub mod out;
@@ -51,8 +52,31 @@ const VERBS: &[(&str, &[&str])] = &[
     ("extract-audio", &["--as", "mp3"]),
 ];
 
+/// The verbs that say too little alone, and what is still to be said.
+#[rustfmt::skip]
+const OPEN: &[(&[&str], &str)] = &[
+    (&["trim", "clip"], "--from 0:05 --to 0:12"),
+    (&["resize", "scale"], "--size 720p"),
+    (&["rotate"], "--rotate 90"),
+    (&["flip"], "--flip h"),
+    (&["speed"], "--speed 2"),
+    (&["fade"], "--fade 1"),
+    (&["subtitle", "subtitles"], "--captions words.srt"),
+    (&["watermark"], "--logo logo.png"),
+    (&["volume"], "--volume 150%"),
+    (&["letterbox"], "--frame 16:9"),
+    (&["concat", "merge"], "B.mp4"),
+];
+
+/// What changes neither the picture nor the sound by itself, beside what every tool takes.
+const HOW: [&str; 6] = ["output", "ext", "at", "crf", "preset", "bars"];
+
+static VERB: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
 pub fn verb(name: &str) -> Option<&'static [&'static str]> {
-    VERBS.iter().find(|v| v.0 == name).map(|v| v.1)
+    let more = VERBS.iter().find(|v| v.0 == name).map(|v| v.1)?;
+    let _ = VERB.set(name.into());
+    Some(more)
 }
 
 pub fn main() {
@@ -362,20 +386,26 @@ fn ready(w: &Wish, work: &Work, dir: &str) -> Option<Made> {
     if !matches!(work.kind, Kind::Video | Kind::Sound) {
         return None;
     }
-    let (s, did) = sound::sound(w, work, dir)?;
+    let plan = sound::prepare(w, work, dir)?;
+    let mut did = plan.did().to_vec();
+    let levelled = |lufs: f64| format!("loudness set to {} LUFS", ffskill::py::g(lufs));
+    let quiet = "the sound is too quiet to measure: its loudness was left alone";
     let aac = ["mp4", "m4v", "mov", "mkv", "m4a", "aac"].contains(&out::ext(&work.output).as_str());
     let wanted = w.lufs.or(w.place.map(|_| -14.0));
-    if let Some(lufs) = wanted
-        && aac
-        && w.most_bytes.is_none()
-    {
-        // the delivered track itself is measured, and corrected where it has to be
+    if aac && w.most_bytes.is_none() {
         let file = format!("{dir}/sound.m4a");
-        if track::deliver(&s, lufs, -1.0, dir, &file, work.mono)
-            .0
-            .is_none()
-        {
-            note("the sound is too quiet to measure: its loudness was left alone");
+        if let Some(lufs) = wanted {
+            // the delivered track itself is measured, and corrected where it has to be
+            if track::deliver_stream(|emit| plan.stream(emit), lufs, -1.0, &file, work.mono)
+                .is_none()
+            {
+                note(quiet);
+            } else {
+                did.push(levelled(lufs));
+            }
+        } else {
+            // as `out::sound` encodes a track whose loudness is left alone
+            track::encode_aac_stream(&file, work.mono, "192k", |emit| plan.stream(emit));
         }
         return Some(Made {
             file,
@@ -384,11 +414,44 @@ fn ready(w: &Wish, work: &Work, dir: &str) -> Option<Made> {
         });
     }
     let file = format!("{dir}/sound.wav");
-    let s = match wanted.and_then(|t| Some(t - track::loudness(&s, work.mono)?)) {
-        Some(gain) => level::limited(&s, gain, -2.0),
-        None => s,
-    };
-    track::wav(&s, &file, work.mono);
+    let gain = wanted.and_then(|t| {
+        let mut meter = level::Loudness::new();
+        plan.stream(&mut |block| meter.push(block));
+        let before = meter.finish()? - if work.mono { 3.0103 } else { 0.0 };
+        Some(t - before)
+    });
+    match (wanted, gain) {
+        (Some(lufs), Some(_)) => did.push(levelled(lufs)),
+        (Some(_), None) => note(quiet),
+        _ => {}
+    }
+    if let Some(gain) = gain {
+        track::wav_stream(&file, work.mono, |emit| {
+            let mut lim = level::Limiter::new(gain, -2.0);
+            let mut batch: Vec<[f32; 2]> = Vec::with_capacity(4800);
+            plan.stream(&mut |block| {
+                lim.push(block, |f| {
+                    batch.push(f);
+                    if batch.len() >= 4800 {
+                        emit(&batch);
+                        batch.clear();
+                    }
+                });
+            });
+            lim.finish(|f| {
+                batch.push(f);
+                if batch.len() >= 4800 {
+                    emit(&batch);
+                    batch.clear();
+                }
+            });
+            if !batch.is_empty() {
+                emit(&batch);
+            }
+        });
+    } else {
+        track::wav_stream(&file, work.mono, |emit| plan.stream(emit));
+    }
     Some(Made {
         file,
         ready: false,
@@ -416,6 +479,12 @@ fn finish(mut cmd: Vec<String>, work: &Work) {
             // Apple's players want to be told
             say(&mut cmd, &["-tag:v", "hvc1"]);
         }
+    }
+    if let Some(language) = &work.language {
+        say(
+            &mut cmd,
+            &["-metadata:s:a:0", &format!("language={language}")],
+        );
     }
     for (i, (file, language)) in work.tracks.iter().enumerate() {
         let n = also(&mut cmd, file);
@@ -609,6 +678,14 @@ fn checked(w: &Wish, work: &Work) -> Vec<Condition> {
         };
         // an encoder rounds the sound up to its own blocks, and an mp3 adds one
         let slack = 0.06 + f.seconds(1);
+        // the file is as long as its longest track: a picture that stops before the sound is said by its own length
+        let picture = v["duration"]
+            .as_f64()
+            .filter(|_| work.kind == Kind::Video && !work.keep_picture);
+        let long = match picture {
+            Some(p) if (p - want).abs() > slack => Some(p),
+            _ => long,
+        };
         say(
             "seconds",
             few(want),
@@ -641,8 +718,7 @@ fn checked(w: &Wish, work: &Work) -> Vec<Condition> {
         && matches!(work.kind, Kind::Video | Kind::Sound)
     {
         let one = a["channels"] == 1;
-        let s = track::played(&work.output, None, one);
-        let (l, p) = (track::loudness(&s, one), level::true_peak(&s));
+        let (l, p) = track::measure_file(&work.output, one);
         say(
             "loudness",
             json!(want),
