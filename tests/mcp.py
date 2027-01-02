@@ -85,12 +85,17 @@ def main() -> int:
         check("nothing new in an old answer", "resultType" not in r and "ttlMs" not in r, r)
         # ---- each tool
         schema = {t["name"]: t["inputSchema"]["properties"] for t in r["tools"]}
-        check("look range schema", set(schema["look"]) == {"input", "at", "strip", "from", "to", "part"}, schema["look"])
+        check("look range schema", set(schema["look"]) == {"input", "at", "strip", "from", "to", "part", "lines"}, schema["look"])
         call = lambda name, a, **meta: c.ask("tools/call", {"name": name, "arguments": a, **meta})["result"]  # noqa: E731
         r = call("edit", {"inputs": ["a.mp4"], "output": "o.mp4", "wishes": {"from": 1, "to": "0:03", "frame": "1:1", "mute": True}})
         check("edit", not r["isError"] and "360x360, 2.0 s" in r["content"][0]["text"] and (d / "o.mp4").exists(), r)
         r = call("edit", {"inputs": ["a.mp4"], "output": "o.mp4", "wishes": {"first": 1}})
         check("a file that is there stays", r["isError"] and "overwrite" in r["content"][0]["text"], r)
+        (d / "-dash.mp4").write_bytes((d / "a.mp4").read_bytes())
+        r = call("edit", {"inputs": ["-dash.mp4"], "output": "-out.mp4", "wishes": {"title": "- News -"}})
+        check("a value and a name that begin with a dash", not r["isError"] and (d / "-out.mp4").exists(), r)
+        for name in ("-dash.mp4", "-out.mp4"):
+            (d / name).unlink(missing_ok=True)
         r = call("edit", {"inputs": ["a.mp4"], "output": "p.mp4", "wishes": {"grayscal": True}})
         check("a wish written nearly right", not r["isError"], r)
         r = call("edit", {"inputs": ["a.mp4"], "output": "q.mp4", "wishes": {"sepia": True}})

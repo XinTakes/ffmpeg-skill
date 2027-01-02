@@ -20,6 +20,7 @@ use crate::make::cache::short as few;
 use crate::make::checks::Condition;
 use crate::make::level;
 use crate::make::sound as track;
+use crate::make::source::by_clock;
 use ffskill::analysis::{guard_sidecar, write_sidecar};
 use ffskill::probe::{Role, probe};
 use ffskill::runner::{
@@ -269,6 +270,12 @@ fn make(
         return finish(cmd, work);
     }
     if picture {
+        // such a file is given its start anew from the streams that are taken: without its sound, a picture that
+        // comes after it would begin with it
+        let late = ffskill::decision::late_picture(&work.parts[0].src.meta);
+        if made.is_some() && late > 0.0 && by_clock(&work.parts[0].src.meta) {
+            say(&mut cmd, &["-itsoffset", &format!("{late:.6}")]);
+        }
         say(&mut cmd, &["-i", path]);
         if let Some((file, ready)) = &made {
             say(
@@ -361,7 +368,9 @@ fn make(
     }
     let crf = Quality::Crf(crf);
     let Some(most) = w.most_bytes else {
-        return finish(encode(&crf, &preset, &track), work);
+        finish(encode(&crf, &preset, &track), work);
+        smaller::compare(w.smaller && w.crf.is_none(), work);
+        return;
     };
     small(
         w,
@@ -647,6 +656,13 @@ fn checked(w: &Wish, work: &Work) -> Vec<Condition> {
     if got["audio_streams"].as_array().map_or(0, Vec::len) == 1 && w.audio.is_none() {
         work.parts.iter().for_each(|p| p.src.first_track_only());
     }
+    if work.kind == Kind::Video && !ffskill::alpha::in_file(&got, &work.output) {
+        let mut said = std::collections::HashSet::new();
+        let videos = work.parts.iter().map(|p| &p.src).filter(|s| !s.still);
+        for s in videos.filter(|s| said.insert(&s.path)) {
+            s.had_alpha();
+        }
+    }
     let mut out = vec![];
     let mut say = |name, want: Value, got: Value, ok: bool| {
         out.push(Condition {
@@ -749,6 +765,25 @@ fn checked(w: &Wish, work: &Work) -> Vec<Condition> {
             json!(most as u64),
             json!(got as u64),
             got <= most && got > 0.0,
+        );
+    }
+    if matches!(work.kind, Kind::Video | Kind::Gif) && ffskill::dark::all_black(&work.output, &got)
+    {
+        out.push(Condition {
+            name: "picture",
+            want: json!("something to see"),
+            got: json!("black all the way"),
+            ok: false,
+        });
+    } else if work.kind == Kind::Video
+        && !work.parts.is_empty()
+        && (w.captions.is_some() || w.title.is_some() || w.logo.is_some() || !w.letters.is_empty())
+        && (work.parts.iter())
+            .all(|p| ffskill::dark::black_in(&p.src.path, &p.src.meta, &p.stretches()))
+    {
+        // letters on black can be what is wanted
+        note(
+            "the picture under the words is black all the way: nothing else can be seen in this video",
         );
     }
     about::checked(w, work, &got, &mut out);

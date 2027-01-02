@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """A check runs again only when something it depends on is not what it was when it passed.
 
-    once.py run NAME      run the check NAME, unless it passed before with the very same things
+    once.py run NAME...   run these checks, each unless it passed before with the very same things, and whatever
+                          the one before found
     once.py ask NAME...   todo=true if one of them has to run, todo=false if none has; nothing is run
     once.py check         whether this file still says the truth about the repository
+    once.py parts         key=..., what the compiled packages of others are kept under: .github/actions/parts
 
 What a check depends on is its command, the system, the files behind it, as git knows them, and for a comparison the
 version that is out, which it compares with (REFERENCE, its tag). The single tools are a library (src/lib.rs) that cannot use the program's other commands (the modules of
@@ -68,7 +70,7 @@ CHECKS = {
     ]),
     "words": (LIBRARY, MEANT, [OUT, "python tests/compare_words.py --before target/out --now target/release --jobs 4"]),
     "compare": (LIBRARY, MEANT, [OUT, "python tests/compare.py --before target/out --now built --shard {SHARD}/6 --every {EVERY}"]),
-    "compare-sample": (LIBRARY, MEANT, [OUT, "python tests/compare.py --before target/out --now target/release --every 12"]),
+    "compare-sample": (LIBRARY, MEANT, [OUT, "python tests/compare.py --before target/out --now target/release --shard {SHARD}/2 --every 12"]),
 }
 
 
@@ -152,6 +154,15 @@ def all_pairs():
     return git("rev-parse", "-q", "--verify", f"{tag}:{chain}").stdout.strip() != tracked(chain)[chain]
 
 
+def parts():
+    """What decides how the packages others wrote are compiled: which they are, how the manifests ask for them, and Rust."""
+    rust = subprocess.run(["rustc", "-vV"], capture_output=True, text=True, check=True).stdout
+    had = tracked("Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml", ".cargo", "rust-toolchain.toml")
+    had.update({f: but_its_version(f) for f in ("Cargo.toml", "Cargo.lock")})
+    whole = hashlib.sha256(json.dumps([rust, sorted(had.items())]).encode()).hexdigest()
+    return f"parts-{platform.system()}-{platform.machine()}-{whole[:32]}"
+
+
 def key(name, every=None):
     whole = [name, platform.system(), platform.machine(), os.environ.get("REFERENCE", "") if CHECKS[name][1] is MEANT else "", told(name, every), sorted(files(name).items())]
     return hashlib.sha256(json.dumps(whole).encode()).hexdigest()
@@ -196,7 +207,9 @@ def run(name):
     for line in told(name):
         words = line.split()
         print(f"$ {line}", flush=True)
+        begun = time.time()
         done = subprocess.run([sys.executable if words[0] == "python" else words[0], *words[1:]], cwd=ROOT)
+        print(f"  {time.time() - begun:.0f} s", flush=True)
         if done.returncode:
             return done.returncode
     KEPT.mkdir(exist_ok=True)
@@ -216,8 +229,12 @@ def check():
     assert apart and not lib & set(apart), lib & set(apart)
     assert not re.search(r'#\[path', (ROOT / "src/lib.rs").read_text(encoding="utf-8")), "a module of the library has another place"
     flow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    named = {n for m in re.finditer(r"once\.py (?:run|ask) ([\w -]+)", flow) for n in m[1].split()}
+    named = {n for m in re.finditer(r"(?:once\.py run|checks:) ([\w -]+)", flow) for n in m[1].split()}
     assert named == set(CHECKS), named ^ set(CHECKS)
+    # the steps that need FFmpeg and the program ask for the very checks that are run after them
+    for job in re.split(r"\n  (?=\w+:\n)", flow.split("\njobs:\n", 1)[1]):
+        asked, done = (re.findall(rf"once\.py {does} (.+?)(?: >> .*)?$", job, re.M) for does in ("ask", "run"))
+        assert asked == done, (job[:30], asked, done)
     # nothing shows a version in other places before npm and GitHub both have it
     release = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
     later = re.split(r"\n      - ", release.split("gh release edit", 1)[1])[1:]
@@ -228,10 +245,6 @@ def check():
     import out
     assert out.asset("v1.2.3", "win32", "ARM64") == out.asset("v1.2.3", "win32", "AMD64") == "ffmpeg-skill-1.2.3-win32-x64.zip"
     assert out.asset("v1.2.3", "darwin", "arm64") == "ffmpeg-skill-1.2.3-darwin-arm64.tar.gz"
-    # the steps that need FFmpeg ask for each of theirs
-    asked = set(re.search(r"once\.py ask (clippy test .*?) >>", flow)[1].split())
-    done = set(re.findall(r"once\.py run ([\w-]+)", flow.split("\n  linux:", 1)[1].split("\n  compare:", 1)[0]))
-    assert asked == done, asked ^ done
     assert told("chains", "1")[0].endswith("--part 1/1")
     of = {n: files(n) for n in CHECKS}
     for f, all_of, none_of in (("src/make/server.rs", {"test", "edit", "mcp"}, {"compare", "text", "words"}), ("src/tools/cut.rs", set(CHECKS) - {"graders"}, {"graders"}),
@@ -247,6 +260,9 @@ if __name__ == "__main__":
     what, names = (sys.argv[1:2] or [""])[0], sys.argv[2:]
     if what == "check":
         sys.exit(check())
+    if what == "parts":
+        print(f"key={parts()}")
+        sys.exit(0)
     if what not in ("run", "ask") or not names or set(names) - set(CHECKS):
         sys.exit(__doc__)
     if what == "ask":
@@ -254,4 +270,7 @@ if __name__ == "__main__":
         print(f"todo={'true' if open_ else 'false'}")
         print("to run: " + (", ".join(open_) or "nothing"), file=sys.stderr)
         sys.exit(0)
-    sys.exit(next((c for c in map(run, names) if c), 0))
+    bad = [n for n in names if run(n)]
+    if bad:
+        print(f"did not pass: {', '.join(bad)}")
+    sys.exit(1 if bad else 0)

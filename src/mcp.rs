@@ -83,10 +83,11 @@ fn tools() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "input": {"type":"string"}, "at":text("One time: 4.5 or 1:20"),
-                    "from":text("Start time"), "to":text("End time"),
-                    "part":text("Slice i/n, e.g. 2/4, instead of from/to"),
-                    "strip":{"type":"boolean","description":"Strip with change times"}
+                    "input": {"type":"string"}, "at":text("Time: 4.5 or 1:20"),
+                    "from":text("Start"), "to":text("End"),
+                    "part":text("Or a slice: 2/4"),
+                    "strip":{"type":"boolean","description":"With change times"},
+                    "lines":text("Picture per spoken line: .srt or auto")
                 },
                 "required": ["input"]
             }
@@ -104,6 +105,24 @@ fn tools() -> Value {
             }
         }
     ])
+}
+
+/// A value that begins with a dash is one word with its option, or it is taken for another.
+fn pair(name: String, value: String) -> Vec<String> {
+    if value.starts_with('-') {
+        vec![format!("{name}={value}")]
+    } else {
+        vec![name, value]
+    }
+}
+
+/// A file's name that begins with a dash is no option.
+fn file(name: String) -> String {
+    if name.starts_with('-') && name != "-" {
+        format!("./{name}")
+    } else {
+        name
+    }
 }
 
 /// A wish's words: `{"max_mb": 10}` is `--max-mb 10`, `{"mute": true}` is `--mute`.
@@ -127,14 +146,14 @@ fn options(given: &Value, repeated: &[&str]) -> Result<Vec<String>, String> {
                         if repeated.contains(&name.as_str()) || !l.iter().all(Value::is_number) =>
                     {
                         for v in l {
-                            out.extend([name.clone(), one(v)?]);
+                            out.extend(pair(name.clone(), one(v)?));
                         }
                     }
                     Value::Array(l) => {
                         let l: Result<Vec<_>, _> = l.iter().map(one).collect();
                         out.extend([name, l?.join(",")]);
                     }
-                    v => out.extend([name, one(v)?]),
+                    v => out.extend(pair(name, one(v)?)),
                 }
             }
         }
@@ -207,7 +226,7 @@ fn command(name: &str, a: &Value) -> Result<Vec<String>, String> {
     let known: &[&str] = match name {
         "edit" => &["inputs", "output", "wishes"],
         "make_short" => &["input", "output", "for", "title", "keep", "more"],
-        "look" => &["input", "at", "from", "to", "part", "strip"],
+        "look" => &["input", "at", "from", "to", "part", "strip", "lines"],
         "tool" => &["name", "args"],
         _ => &[],
     };
@@ -239,14 +258,14 @@ fn command(name: &str, a: &Value) -> Result<Vec<String>, String> {
             let more = options(&a["wishes"], &["--text", "--tag"])?;
             [
                 vec!["edit".into()],
-                inputs,
-                vec!["-o".into(), need("output")?],
+                inputs.into_iter().map(file).collect(),
+                vec!["-o".into(), file(need("output")?)],
                 more,
             ]
             .concat()
         }
         "make_short" => {
-            let mut c = vec!["make".into(), "short".into(), need("input")?];
+            let mut c = vec!["make".into(), "short".into(), file(need("input")?)];
             // null and "" are a field a client filled in without a wish; any other type is a mistake
             for k in ["output", "for", "title", "keep"] {
                 if !(a[k].is_null() || a[k].is_string()) {
@@ -270,7 +289,7 @@ fn command(name: &str, a: &Value) -> Result<Vec<String>, String> {
         }
         "look" => {
             let mut c = vec!["look".into(), need("input")?];
-            let more = json!({"at": a["at"], "from": a["from"], "to": a["to"], "part": a["part"], "strip": a["strip"]});
+            let more = json!({"at": a["at"], "from": a["from"], "to": a["to"], "part": a["part"], "strip": a["strip"], "lines": a["lines"]});
             c.extend(options(&more, &["--at"])?);
             c
         }
@@ -293,7 +312,10 @@ fn command(name: &str, a: &Value) -> Result<Vec<String>, String> {
                 }
             } else if find(&n).is_none()
                 && !crate::features::built_in(&n)
-                && !["prove", "doctor", "setup", "tools", "review"].contains(&n.as_str())
+                && ![
+                    "prove", "record", "doctor", "setup", "update", "tools", "review",
+                ]
+                .contains(&n.as_str())
             {
                 return Err(format!(
                     "there is no tool {n:?}; the description of `tool` lists them"
@@ -352,7 +374,7 @@ impl Server {
         job: &Job,
         step: impl Fn(&str),
     ) -> Result<(String, String, i64), String> {
-        let me = std::env::current_exe().map_err(|e| e.to_string())?;
+        let me = ffskill::os::own_program();
         let mut child = Command::new(me)
             .args(words)
             .env(ffskill::state::STEPS_ENV, "1")
@@ -457,6 +479,8 @@ impl Server {
                                     | "ink"
                                     | "guides"
                                     | "comparisons"
+                                    | "lines"
+                                    | "lines_left"
                             )
                         });
                     }
@@ -632,7 +656,7 @@ mod tests {
         let a = json!({"inputs": ["a.mp4", "b.mp4@5-12"], "output": "o.mp4",
             "wishes": {"max_mb": 10, "mute": true, "title": "Don't go", "bars": false, "only": ["1-2", "3-4"], "lufs": -14}});
         let c = command("edit", &a).unwrap();
-        let want = "edit|a.mp4|b.mp4@5-12|-o|o.mp4|--max-mb|10|--mute|--title|Don't go|--only|1-2|--only|3-4|--lufs|-14";
+        let want = "edit|a.mp4|b.mp4@5-12|-o|o.mp4|--max-mb|10|--mute|--title|Don't go|--only|1-2|--only|3-4|--lufs=-14";
         assert_eq!(c.join("|"), want);
     }
 
@@ -663,7 +687,7 @@ mod tests {
             json!({"captions": ["en.srt", "ja.srt"], "focus": [350, 360], "gain": [3, "-6@1-2"]});
         assert_eq!(
             options(&a, &[]).unwrap().join("|"),
-            "--captions|en.srt|--captions|ja.srt|--focus|350,360|--gain|3|--gain|-6@1-2"
+            "--captions|en.srt|--captions|ja.srt|--focus|350,360|--gain|3|--gain=-6@1-2"
         );
     }
 

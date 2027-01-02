@@ -295,13 +295,17 @@ impl Kept {
         let file = self.0.place("question", &Value::Null)?;
         Lock::wait(&file.to_string_lossy(), || false, || ())
     }
-    /// Change it, unless another question took its place.
+    /// Change it, unless the page of another question took its place.
     fn change(&self, address: &str, f: impl FnOnce(&mut Value)) -> bool {
+        self.change_where("address", &json!(address), f)
+    }
+    /// Change it where it is still the question whose `key` is `is`.
+    fn change_where(&self, key: &str, is: &Value, f: impl FnOnce(&mut Value)) -> bool {
         static ONE: Mutex<()> = Mutex::new(());
         let _one = held(&ONE);
         let _turn = self.turn();
         match self.get() {
-            Some(mut v) if v["address"] == address => {
+            Some(mut v) if v[key] == *is => {
                 f(&mut v);
                 self.put(&v);
                 self.get().as_ref() == Some(&v)
@@ -655,6 +659,7 @@ fn hold(film: Film, kept: Kept, port: u16) -> ! {
         ffskill::state::remove_temp_dirs();
         std::process::exit(0);
     });
+    crate::update::rests(); // it may wait for days; what it starts says for itself that it works
     server.run(move |asked| screen.answer(asked));
     std::process::exit(0);
 }
@@ -775,6 +780,18 @@ pub fn ask(a: &Parsed, src: Source, mut ask: Ask, base: Edit) -> ! {
     // What cannot be made is said now, and not on a page: with every doubtful word left in it is longest.
     let _ = film.plans(&[]).unwrap_or_else(|e| die(e));
     let plans = film.plans(&film.all_doubts()).unwrap_or_else(|e| die(e));
+    let old = kept
+        .get()
+        .and_then(|k| k["address"].as_str().map(String::from));
+    let port = a.int("port").unwrap_or(0);
+    if let Some(old) = old.filter(|o| port > 0 && o.contains(&format!(":{port}/"))) {
+        // the page this one replaces answers there: it goes first
+        kept.change(&old, |k| k["address"] = Value::Null);
+        let until = Instant::now() + Duration::from_secs(10);
+        while alive(&old).is_some() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
     let address = start(a, &whole).unwrap_or_else(|e| {
         die(format!(
             "the page with the question could not be opened: {e}"
@@ -782,6 +799,8 @@ pub fn ask(a: &Parsed, src: Source, mut ask: Ask, base: Edit) -> ! {
     });
     let mut doc = whole;
     doc["address"] = json!(address);
+    // stays when the page is no longer waited for
+    doc["id"] = json!(address);
     doc["state"] = json!("waiting");
     if !kept.change(&address, |k| *k = doc) {
         die_hint(
@@ -890,7 +909,7 @@ fn picture(film: &Film, plans: &[(Edit, Plan)], path: &str) -> Option<String> {
 
 /// Start the program that holds the page; it goes on when this one has returned.
 fn start(a: &Parsed, whole: &Value) -> Result<String, String> {
-    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    let me = ffskill::os::own_program();
     let mut c = Command::new(me);
     c.args(["review", &a.input, "--ask", &whole["ask"].to_string()]);
     c.args(["--edit", &whole["edit"].to_string()]);
@@ -959,7 +978,9 @@ pub fn answer(a: &Parsed, path: &str) -> ! {
         k["state"] = json!("answered");
         // the page is no longer waited for
         k["address"] = Value::Null;
-        kept.put(&k);
+        if !kept.change_where("id", &k["id"].clone(), |now| *now = k.clone()) {
+            again("another question took the place of this one, so this answer was not kept")
+        }
     }
     let until =
         Instant::now() + Duration::from_secs_f64(a.float("wait").unwrap_or(0.0).clamp(0.0, 3600.0));
@@ -984,7 +1005,7 @@ pub fn answer(a: &Parsed, path: &str) -> ! {
         }
         look += 1;
         match kept.get() {
-            Some(now) if now["address"] == k["address"] => k = now,
+            Some(now) if now["id"] == k["id"] => k = now,
             _ => again("another question took the place of this one"),
         }
     }

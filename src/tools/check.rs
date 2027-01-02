@@ -1019,9 +1019,27 @@ pub fn main() {
     track_rows(&mut r, place, &meta);
     sound_rows(&mut r, &spec, place, &input, &meta, !a.flag("no_loudness"));
 
+    if !dry_run_input_pending(&input) && crate::dark::all_black(&input, &meta) {
+        r.add(
+            "picture",
+            if place.is_some() { "FAIL" } else { "WARN" },
+            json!("black all the way"),
+            "something to see",
+            "look at the file this was made from: ffmpeg-skill look FILE. Nothing that changes the sound, the size or the loudness gives it a picture",
+            "whoever opens it sees a black picture",
+        );
+    }
     let mut notes: Vec<String> = vec![];
     if place.is_none() && !stated {
         notes.push("no place and no limit was named, so the file is only described; name a --platform, or what you ask of it: --max-duration, --aspect, --lufs, --tp, --max-mb".into());
+    }
+    // YouTube makes a Short of what is upright or square and lasts three minutes at most
+    let (wide, high) = display_size(&meta["video"]);
+    let brief = meta["duration"]
+        .as_f64()
+        .is_some_and(|d| d > 0.0 && d <= 180.0);
+    if place == Some("youtube") && wide > 0 && high >= wide && brief {
+        notes.push("YouTube makes a Short of this one, which has rules of its own: ask with --platform shorts".into());
     }
     if a.flag("content") {
         let length = meta["duration"].as_f64().unwrap_or(0.0);

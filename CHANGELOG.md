@@ -1,5 +1,187 @@
 # Changelog
 
+## 5.13.1
+
+- `ffmpeg-skill edit` says so when a video made of one with an alpha channel has none.
+- Two containers that share a folder, or two threads of one run, could very rarely both write the same output at once: one that
+  only looked whether an output was being written could keep the other from marking it. It is marked before anybody can see it now.
+- A picture with a sound under it: the length to write for the whole sound is right with `--sound-delay` too, and `--from` and
+  `--to`, which cannot stand beside it, are named as what to leave out.
+- Lyrics with `--offset` and `--fit-size-scope cue`: each line keeps the size that was found for it also where a line before it
+  is over before the picture begins.
+- [The page about lyrics](docs/lyrics.md) says to which kanji a reading in 《 》 belongs.
+
+## 5.13.0
+
+- **Lyrics, letter by letter.** `ffmpeg-skill caption song.mp4 --lyrics words.txt --karaoke` puts the words of a song on the
+  video while they are sung, each letter at its own moment, or in English each word. The voice is taken out of the music for it, on your machine.
+  `ffmpeg-skill setup lyrics` fetches the models once (445 MB). [How to write the words, and how exact it is](docs/lyrics.md).
+- **Lines that may be wrong are named.** The song is heard in two ways; a line on which they do not agree is called doubtful.
+  Words of another song are refused.
+- **Letters that swell with the beat.** `--animate beat` follows the music, for any captions.
+- Words on an upright video stay clear of the buttons of TikTok, Reels and Shorts also when no place is named with `--for`.
+- A face that is followed is not lost for another one beside it where the picture was without a face for a moment, and it is
+  followed in videos with one picture a second.
+- **A Chinese script meets the words at the right moment.** Speech models often write 識別 for 识别, or another sign of the same
+  sound; `caption --script` now lays them side by side by their sound as well, also where English names stand between them.
+- `edit --text` without a place stands in the middle of the picture, however many lines it has.
+- `setup` and `update` wait for each other, and an update puts a program back that has gone missing.
+- A picture and a song given to `edit` are answered with the call that makes a video as long as the song, a picture that ends before its song says so, and `check --platform youtube` says
+  of an upright one of three minutes at most that it becomes a Short, with rules of its own (`--platform shorts`). These are where Claude Haiku 4.5 went wrong in [our test](benchmarks/small-models/README.md).
+
+## 5.12.0
+
+- **Updates in one command.** `ffmpeg-skill update` puts the newest release in the place of the one `setup` put there, the
+  program and the instructions of every agent together. If any part of it cannot be done, all of it stays as it was.
+  `--check` only looks, `--rollback` goes back to the version before, and once more returns. Run `setup` once to get 5.12.0;
+  it can update itself from then on.
+- **By itself, for those who ask for it.** `update --auto on` looks about once a day, when ffmpeg-skill is used, and takes a new
+  version when no edit is running. It is off unless you turn it on. The next run says what happened. A version you rolled back is
+  not taken again by itself.
+- An edit that is running is never changed under way: the update waits for it, or says so.
+- An update that is stopped half way, by a power cut for example, is undone and done again by the next one. `--rollback` only
+  undoes it.
+- A folder given with `setup --dir` is updated too, when this version or a later one put the skill there. A project's own copy (`setup --project`), a linked folder, a plugin and an npm installation are left alone: each is updated the way it was put there.
+- A download that stops coming is given up after a minute, here and in `setup speech`.
+
+## 5.11.0
+
+- **A black video is never passed.** `check --platform`, `edit` and `make short` look at the picture itself: where nothing of it
+  can be seen, they say so and do not pass it; `make short` also where only its own captions stand on black. Every picture is looked at before
+  a video is called black. A plain `check` warns, and `edit` says it where words on black may be what is wanted.
+- **What a refusal says to write can be run.** A wrong option is answered with the whole call that does it, and each of those
+  calls is run in the tests. Mistakes that were seen: `redact --region`, `caption --burn`, `check --for`, `make short --text`,
+  `grid` with too few inputs.
+- **The result has the next call.** `make short` ends with the call that puts one word of the captions right and leaves the
+  rest as it is (`to_fix_a_word`).
+- **Parts without knowing the length.** `edit a.mp4@3- b.mp4` is a clip without its first 3 seconds, `a.mp4@-3` only those.
+  The result says what was taken of each clip and what was left out.
+- **The logo has a size of its own.** `edit --logo logo.png --logo-size 10%` (of the width of the picture); `--size 50%` with a
+  logo says that it makes the whole picture smaller.
+- `make short` takes the words `edit` has for what it does by itself (`--no-pauses`, `--no-ums`, `--captions auto`).
+- **`redact --faces --except` in a video with few pictures a second.** Where two people changed places in a gap of 0.2 seconds or
+  more and stood about a face or more apart, the number of the one who stays visible could go to the other (5.9.0 and 5.10.0).
+  Both get new numbers now and are hidden. Whoever used `--except` on such a video should make it again.
+- A clip made again from its record shows no caption of a pause that was cut off at its end, and "No. 5" where "number five" was
+  said is not reported as a "no".
+- `ffmpeg-skill guide takes` and `ffmpeg-skill guide agents`: two longer pages that came out of `SKILL.md`, which is a fifth
+  shorter for it and says first what setup the speech model needs.
+
+## 5.10.0
+
+- **How a clip was made, in a file beside it.** `make short talk.mp4 --record` also writes `talk_short.record.json`: what was
+  taken out and why, the captions, what could not be done and every check. `ffmpeg-skill record talk_short.record.json` reads
+  it in plain words. The clip is the same as without it, and a clip that fails a check has its record too.
+- **Change one thing and leave the rest.** `make short talk.mp4 --from-record talk_short.record.json --fix "HEARD=RIGHT" -o fixed.mp4` uses
+  the cuts, the words and the faces of the record: nothing is listened to or chosen again. Cuts, length, sound and every
+  other caption stay; a caption comes apart only where the new word does not fit. `--cut`, `--title`, `--style` and the other
+  looks go with it too. It stops when the video is not the one the record is about, and the new clip has a record that names
+  the one it corrects. A record that is there already is never written over.
+- A record has names of files and no folders. It does have what is said in the clip and where faces are.
+- **A "not" the script does not have is never lost.** `caption --script` left a short word out without a word about it when the
+  script does not have it, a "not" of under half a second too. A negation now stays in the captions however short it is, and
+  one that only the script has is left out of them: they say what was said. Every other word that is left out is named with
+  its time (`not_in_script`, `shown`), and each sentence where the script and the voice may say the opposite ("will" and
+  "won't" too) is listed under `opposite`, to be listened to. Only where nearly the same word was heard ("can" for "can't")
+  the script is believed, and both are named. Found and measured by Jace Li.
+- `caption --script FILE --spoken-only` leaves out every word of the script that nobody said, a single one in the middle of
+  a sentence too.
+- `caption --script FILE --write-words words.json` keeps everything: each word of the voice and of the script once, with when it
+  was said, what was heard, what the script has, what the captions have, and why (`same`, `as_written`, `as_heard`, `not_heard`,
+  `not_said`, `not_in_script`, `said_twice`, `hesitation`).
+- An "um" is no longer taken for the word of the script that was skipped there, and a word said twice is not put into the
+  captions a second time.
+
+## 5.9.0
+
+- **Faces hidden wherever they go.** `redact talk.mp4 --faces` looks for faces in every picture, covers them with a coarse
+  mosaic (`--mode blur`, `--mode solid`) and follows them. A face that is lost for a moment stays covered, and the moment is
+  looked at again with pictures twice as large. `--list-faces` writes one picture with every face and its number,
+  `--except 2,5` leaves these. Somebody who comes back after a cut has a new number and is hidden. A picture of what was
+  hidden is written beside the video.
+- **Words taken out of the sound.** `redact talk.mp4 --words "Ann Example, 090"` listens for when they are said and puts a beep
+  or silence (`--over-words silence`) there; the picture is copied as it is. `--captions talk.srt` writes the subtitles again with
+  stars in their place, with or without the accents of a name. Words that were not heard are named, and the answer has all
+  that was heard.
+- With either of them the file's title, tags, chapters, place, cover picture and subtitle tracks do not go along: they may say
+  what was hidden.
+- `redact --mode solid` fills a rectangle with black.
+
+## 5.8.0
+
+- **Captions as a clip of their own.** `caption talk.mp4 --srt talk.srt --captions-only` writes the captions and nothing
+  behind them, as large, as quick and as long as the video, to lay over it in another editor:
+  `-o NAME.mov` is ProRes 4444, `-o NAME.webm` VP9. `--captions-only green`, or any other colour, makes a screen to key
+  out, in any kind of file. Karaoke, animations and emoji go with it.
+- **Captions spelled as the script is.** `caption talk.mp4 --script talk.txt` listens for when each word is said and takes
+  the spelling from the text: names, numbers and products come out right. What the script has and nobody said is left out,
+  a remark that is not in it keeps its caption, and both are named. A script of something else is
+  refused. `-o talk.srt` writes the file for `edit` and `make short`.
+- **A picture for every spoken line.** `look talk.mp4 --lines talk.srt` makes one sheet with what is seen while each line is
+  said, and the words under it. Without a file it listens by itself.
+- `check --expect-changed` takes a picture that begins late for changed as a whole when all of the picture was declared,
+  and not only when the time before it was declared too.
+- The next call `make short --sentences` offers leaves out an option that was written short (`--senten`), as it does the
+  whole one.
+
+## 5.7.1
+
+A check of the whole program, area by area. What it found and what is put right:
+
+- **`color --lut-strength` between 0 and 1 did the opposite: 0.25 gave 75 % of the look.** It now gives as much of it as
+  it says. 0 and 1 are as before. A value that was chosen by eye with an earlier version is now one minus that value.
+- A file that was there before is there again when `cut` or `loudness` writes its output a second time and that does not
+  come through: a time limit, Ctrl-C, a refusal. It was gone, or the first try stood in its place.
+- `render PROJECT -o OUT` writes to OUT. It wrote over the output the project names.
+- `check --content` fails a file that is cut short or whose data is damaged, and counts what a track leaves empty at
+  its beginning and end as silent or standing still. Times in an MPEG-TS file are the player's.
+- `check --expect-changed` and `--expect-audio-changed` fail where the picture or the sound as a whole has moved. They
+  compared each from its own first moment and saw nothing.
+- `edit --lufs` on an MPEG-TS file kept the picture back by its own start: sound and picture are in step.
+- Sound that starts later than the picture: what `broll` and `audio --music` lay over it is heard when it was asked for,
+  not later by as much. `fit --fade-in` fades a picture that comes late.
+- `cut` of an AV1 file away from a keyframe encodes: a copy showed the pictures from before the cut. `loop` does not play
+  what lies before the beginning of a clip that was cut without encoding.
+- A Matroska file whose clock does not start at 0 is as long as it plays, in `edit`, `make short`, `fit`, `reverse` and
+  `loop`.
+- `make short` keeps the last picture for as long as the sound goes on, and asks about a picture or a page that is there
+  before the work. The next call it offers has the captions and all else in it. So have the offers of `edit`.
+- `loudness` writes .opus from 44.1 kHz and .mp3 from 96 kHz, and does not call a right .mp3 too long.
+- `batch` does not take a rough `--fast` file for the finished one. A plan whose check fails exits 1, as a project does.
+- `setup --uninstall` leaves what setup did not write in the skill's folder, and says so.
+- A name of 80 Japanese letters can be written, a chapter's title may end in a backslash, WebVTT's `&amp;` is `&`, an
+  output that a killed container was writing is free again, a picture with odd sides is written by `redact`, and
+  `prove "COMMAND" --json` answers in JSON.
+- `review --ask`: an answer given while a new question comes does not replace that question, and a question can be asked
+  again on the same port.
+
+A second look at what the first had not read, and at these repairs themselves:
+
+- Pictures: `sequence` shows every picture of a row in which one has another size (all after it were frozen). `look`
+  shows what stands on the screen at that time where pictures are far apart, not the one that comes next. `export
+  --duration` is as long as asked with `gif`, `key-fill` and `png-sequence`, and compares the transparency of the same
+  stretch. A frame sequence from a phone's uneven clip has the rate it says. `insert --zoom` does not jump back on its
+  last frame. `loop --boomerang` plays an uneven clip at its own speed there and back.
+- Sound: `edit --trim` and `make short` hear a sound that starts late, or lies in MPEG-TS, when it is there, and cut
+  it in the right places. `sync` loses no sound to a picture that comes late. `speedramp` reads MPEG-TS whose sound
+  starts with silence. `loudness` turns down first what is above 0 LUFS.
+- Captions: words timed by a listener belong to the caption they were said in, none is lost at a pause, and two who
+  speak at the same time are both read. A line break in a title is one. ❤️, ☀️ and other signs that ask for
+  colour get it, and the flags of England, Scotland and Wales are flags. `--fix` on overlapping captions changes the one
+  that was meant. `--only` on a stretch without a caption makes that stretch.
+- `edit --smaller` says so where what it made is no smaller than its source.
+- A run that is stopped while it still checks what it wrote puts back the file that was there.
+- The page saves its edit beside one that was there before, as `NAME.edit-2.json`. Closing one of two tabs of a question
+  is no answer.
+- `prove` keeps logos apart, hears the sound of a list with `inpoint` and `outpoint`, and does not take one more
+  picture for a drift.
+- The document `motion-graphics/lower_thirds` writes is one `motion-graphics/run` takes, with the second line. How wide a
+  name may be is still not carried out, and that is said.
+- A source with an alpha channel whose output has none: `source_carry` and a note say so. `verify`, and `look` with
+  several times, are `verified` when all of it was written. A late picture is no unreadable sound.
+- A listener of your own (`FFMPEG_SKILL_LISTENER`) may print braces before its answer. Offered commands quote the
+  names of files. `MATCH_CAMERA` says which clip is too small for it.
+
 ## 5.7.0
 
 - An agent can ask the person instead of guessing. `review talk.mp4 --ask '{"opening":[...],"unsure":[17]}'` opens one
@@ -257,7 +439,10 @@ into the Rust program (#980, #981, #982).
 - Check the actual render at cuts and overlays. Each revision keeps its own edit decisions, notes and measurements.
   [Walk through an edit](https://github.com/kajisho5/ffmpeg-skill/blob/v5.6.0/docs/takes.md).
 
-### Production work from 19 specialist skills
+### My 19 separate skills in one
+
+Until now each had a repository of its own: subtitles, colour, sound, transcription, thumbnails, delivery checks and the rest.
+Many of their operations are built in here; `docs/legacy-commands.md` says which still need the skill they came from.
 
 - `edit` remains the usual way to cut. `cut --cut-params` accepts ordered frame cuts. `cut --ripple` maps words
   and SRT or WebVTT cues onto the shortened video. Multi-source projects can use a shot more than once (#979).

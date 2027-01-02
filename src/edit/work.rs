@@ -196,7 +196,9 @@ fn clock(t: f64) -> String {
 /// The stretches that are asked for by their times, as they were said; none is all of it. The first and the last
 /// seconds are those of the stretches that were named, where some were.
 fn asked(w: &Wish, i: &Input, end: f64) -> Vec<(f64, f64)> {
-    let named = &i.only;
+    // `a.mp4@3-`: to its end
+    let close = |k: &(f64, f64)| (k.0, if k.1.is_finite() { k.1 } else { end.max(k.0) });
+    let named = &i.only.iter().map(close).collect::<Vec<_>>();
     if named.is_empty() {
         if let Some(n) = w.last {
             return vec![((end - n).max(0.0), end)];
@@ -285,6 +287,11 @@ fn stretches(
     did: &mut Vec<String>,
 ) -> Vec<(f64, f64)> {
     let end = src.seconds;
+    // with several files it is said which one is meant
+    let whose = match w.inputs.len() {
+        1 => String::new(),
+        _ => format!("{}: ", i.path),
+    };
     let mut kept = asked(w, i, end);
     if let Some(k) = kept.iter().find(|k| k.0 >= end) {
         die_hint(
@@ -310,19 +317,33 @@ fn stretches(
     if kept.is_empty() {
         kept.push((0.0, end));
     } else if kept.len() == 1 {
+        let (from, to) = (kept[0].0, kept[0].1.min(end));
+        let left = match (from > 0.05, to < end - 0.05) {
+            (true, true) => format!(
+                " (left out: its first {} and its last {})",
+                clock(from),
+                clock(end - to)
+            ),
+            (true, false) => format!(" (left out: its first {})", clock(from)),
+            (false, true) => format!(" (left out: its last {})", clock(end - to)),
+            _ => String::new(),
+        };
         did.push(format!(
-            "{} to {} of {}",
-            clock(kept[0].0),
-            clock(kept[0].1.min(end)),
+            "{whose}{} to {} of {}{left}",
+            clock(from),
+            clock(to),
             clock(end)
         ));
     } else {
-        did.push(format!("{} stretches of {}", kept.len(), clock(end)));
+        did.push(format!("{whose}{} stretches of {}", kept.len(), clock(end)));
     }
     if !w.cut.is_empty() {
+        let long =
+            |all: &[(f64, f64)]| all.iter().map(|k| k.1.min(end) - k.0.min(end)).sum::<f64>();
+        let before = long(&kept);
         kept = uncut(kept, w);
-        let out: f64 = w.cut.iter().map(|c| c.1.min(end) - c.0.min(end)).sum();
-        did.push(format!("took out {out:.1} s"));
+        let out = before - long(&kept);
+        did.push(format!("{whose}took out {out:.1} s"));
     }
     let trims = w.trim && (ends.0 || ends.1);
     let said = if (w.no_pauses || trims) && src.sound {
@@ -589,10 +610,18 @@ pub fn plan(w: &Wish) -> Work {
     let sources: Vec<Source> = w.inputs.iter().map(|i| Source::any(&i.path)).collect();
     let pictured = !matches!(kind, Kind::Sound | Kind::Words);
     if pictured && let Some(s) = sources.iter().find(|s| s.shown.0 == 0) {
-        die_hint(
-            format!("{} has no picture", s.path),
-            "a sound goes into .mp3, .m4a or .wav, or under a video with --audio",
-        );
+        let under = match &sources[..] {
+            // a picture and a song: what was meant is a picture as long as the song
+            [still, song] if still.still && song.shown.0 == 0 && song.seconds > 0.0 => format!(
+                "a picture that stands as long as the sound: ffmpeg-skill edit {}@0-{} --audio {} -o {}",
+                ffskill::py::shell_quote(&still.path),
+                ffskill::py::g(song.seconds.ceil()),
+                ffskill::py::shell_quote(&song.path),
+                ffskill::py::shell_quote(&output)
+            ),
+            _ => "a sound goes into .mp3, .m4a or .wav, or under a video with --audio".into(),
+        };
+        die_hint(format!("{} has no picture", s.path), under);
     }
     // the first input's frame and rate are the output's
     let lead = &sources[0];
@@ -651,7 +680,43 @@ pub fn plan(w: &Wish) -> Work {
         let mut n: u64 = pieces.iter().map(|p| p.1 - p.0).sum();
         if src.still && kind != Kind::Still {
             // a picture stands for three seconds, or as long as it is asked to
-            let long = i.only.first().map_or(3.0, |o| o.1 - o.0);
+            let long = i
+                .only
+                .first()
+                .map(|o| o.1 - o.0)
+                .filter(|l| l.is_finite())
+                .unwrap_or(3.0);
+            // alone with a sound, as long as the sound is more likely what was meant
+            if count == 1
+                && i.only.is_empty()
+                && let Some(f) = w.audio.as_ref().or(w.music.as_ref())
+            {
+                // a sound in the place of the picture's own begins later when asked; music does not. Of one that
+                // begins earlier only as much is read as the picture is long, and then its first part left out
+                let late = if w.audio.is_some() {
+                    w.delay.max(0.0)
+                } else {
+                    0.0
+                };
+                let sound = Source::any(f).seconds + late;
+                let stands = long / w.speed;
+                if sound > stands + 0.5 {
+                    let ends = [("--from", w.from.is_some()), ("--to", w.to.is_some())];
+                    let ends: Vec<&str> = ends.iter().filter(|e| e.1).map(|e| e.0).collect();
+                    let without = match ends.is_empty() {
+                        true => String::new(),
+                        false => format!(" and leave out {}", ends.join(" and ")),
+                    };
+                    note(format!(
+                        "{} stands for {} s and the sound goes on to {}: for all of it write {}@0-{}{without}",
+                        i.path,
+                        ffskill::py::g((stands * 10.0).round() / 10.0),
+                        clock(sound),
+                        ffskill::py::shell_quote(&i.path),
+                        ffskill::py::g((sound * w.speed).ceil())
+                    ));
+                }
+            }
             n = src.frame(long).max(1);
             pieces = vec![(0, n)];
         }
@@ -1174,6 +1239,23 @@ fn keep(w: &Wish, work: &mut Work) {
         && out::holds_sound(&work.output, &p.src);
 }
 
+/// That the whole picture is smaller than it was, or bigger, where its shape is the same.
+fn smaller((w, h): (f64, f64), (fw, fh): (f64, f64)) -> String {
+    let part = w / fw;
+    if (part - h / fh).abs() > 0.01 {
+        return String::new();
+    }
+    format!(
+        " (the whole picture {} {:.0}% as wide)",
+        if part < 1.0 {
+            "made smaller,"
+        } else {
+            "made bigger,"
+        },
+        part * 100.0
+    )
+}
+
 /// What was done, in the fewest words that tell it.
 fn say(w: &Wish, work: &mut Work) {
     let shown = turned(w, &work.parts[0].src);
@@ -1206,8 +1288,15 @@ fn say(w: &Wish, work: &mut Work) {
             Shown::All => String::new(),
         };
         did.push(format!(
-            "{}x{} from {}x{}{how}",
-            f.width, f.height, shown.0, shown.1
+            "{}x{} from {}x{}{how}{}",
+            f.width,
+            f.height,
+            shown.0,
+            shown.1,
+            smaller(
+                (f.width as f64, f.height as f64),
+                (shown.0 as f64, shown.1 as f64)
+            )
         ));
     }
     let one = |p: &Part| p.views.iter().all(|v| matches!(v.shown, Shown::All));
